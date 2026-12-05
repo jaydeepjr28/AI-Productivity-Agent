@@ -1,0 +1,32 @@
+[project]
+name = "ai-productivity-tracker"
+version = "0.1.0"
+description = "Local AI Productivity Agent for Windows"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.165.1",
+    "uvicorn==0.55.0",
+    "sqlmodel==0.0.50",
+    "sqlalchemy==2.1.10",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "langchain[mcp]==1.5.2",
+    "langchain-google-genai==4.5.4",
+    "langchain-ollama==1.2.0",
+    "langgraph==1.2.25",
+    "fastmcp==4.2.7",
+    "chromadb==1.5.9",
+    "pywin32==312; sys_platform == 'win32'",
+    "psutil==7.2.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "httpx==0.29.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["backend/tests"]
