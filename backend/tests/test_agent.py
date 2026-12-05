@@ -50,6 +50,12 @@ class _ScriptedModel:
         return self._handler(messages)
 
 
+def _temp_chroma(tmp_path: Path):
+    chroma_dir = tmp_path / "chroma"
+    chroma_dir.mkdir(parents=True, exist_ok=True)
+    return chromadb.PersistentClient(path=str(chroma_dir)), chroma_dir
+
+
 def _setup_seeded_db(tmp_path: Path):
     anchor = date(2026, 12, 5)
     seed_file = tmp_path / "seed.json"
@@ -77,8 +83,8 @@ def _parse_sse_events(body: str) -> list[dict]:
 
 def test_tool_shapes_units_and_cloud_privacy_collapsing(tmp_path: Path) -> None:
     engine = _setup_seeded_db(tmp_path)
-    chroma = chromadb.EphemeralClient()
-    settings = Settings(db_path=str(tmp_path / "agent.db"), allow_cloud_titles=False)
+    chroma, chroma_dir = _temp_chroma(tmp_path)
+    settings = Settings(db_path=str(tmp_path / "agent.db"), chroma_path=str(chroma_dir), allow_cloud_titles=False)
 
     usage = agent.get_usage("2026-12-04", "2026-12-04", "category", engine=engine, settings=settings)
     assert usage["unit"] == "minutes"
@@ -168,6 +174,7 @@ def test_cloud_embedding_collapses_domains_when_disallowed(tmp_path: Path, monke
                 end=datetime(2026, 12, 4, 10, 30),
                 process_name="brave.exe",
                 app_label="Brave (github.com)",
+                topic_label="Secret Project Architecture",
                 title="Secret Repo - github.com - Brave",
                 category="deep_work",
                 confidence=0.9,
@@ -177,20 +184,23 @@ def test_cloud_embedding_collapses_domains_when_disallowed(tmp_path: Path, monke
         )
         db.commit()
 
+    chroma, chroma_dir = _temp_chroma(tmp_path)
     agent.refresh_session_index(
         engine=engine,
-        chroma_client=chromadb.EphemeralClient(),
-        settings=Settings(embedding_model="google_genai:gemini-embedding-001", allow_cloud_titles=False),
+        chroma_client=chroma,
+        settings=Settings(chroma_path=str(chroma_dir), embedding_model="google_genai:gemini-embedding-001", allow_cloud_titles=False),
     )
     assert len(embedded_docs) == 1
     assert "Brave" in embedded_docs[0]
     assert "github.com" not in embedded_docs[0]
     assert "Secret Repo" not in embedded_docs[0]
+    assert "Secret Project Architecture" not in embedded_docs[0]
 
 
 def test_proposals_approval_rejection_and_double_decision(tmp_path: Path) -> None:
     engine = _setup_seeded_db(tmp_path)
-    app = create_app(engine=engine, chroma_client=chromadb.EphemeralClient())
+    chroma, chroma_dir = _temp_chroma(tmp_path)
+    app = create_app(engine=engine, chroma_client=chroma, chroma_path=chroma_dir)
 
     p1 = agent.propose_action(
         "focus_plan",
@@ -255,7 +265,7 @@ def test_proposals_approval_rejection_and_double_decision(tmp_path: Path) -> Non
 
 def test_sse_chat_events_thread_state_and_error_handling(tmp_path: Path) -> None:
     engine = _setup_seeded_db(tmp_path)
-    chroma = chromadb.EphemeralClient()
+    chroma, _ = _temp_chroma(tmp_path)
     agent.save_memory("focus drops after about 35 minutes", engine=engine)
 
     def _handler(messages):
@@ -345,8 +355,9 @@ def test_sse_chat_events_thread_state_and_error_handling(tmp_path: Path) -> None
 
 def test_prompt_injection_in_tool_output_causes_no_write(tmp_path: Path) -> None:
     engine = _setup_seeded_db(tmp_path)
-    chroma = chromadb.EphemeralClient()
-    agent.refresh_session_index(engine=engine, chroma_client=chroma)
+    chroma, chroma_dir = _temp_chroma(tmp_path)
+    settings = Settings(db_path=str(tmp_path / "agent.db"), chroma_path=str(chroma_dir), allow_cloud_titles=False)
+    agent.refresh_session_index(engine=engine, chroma_client=chroma, settings=settings)
 
     def _handler(messages):
         tool_msgs = [m for m in messages if m.type == "tool"]
@@ -382,6 +393,7 @@ def test_prompt_injection_in_tool_output_causes_no_write(tmp_path: Path) -> None
 def test_mcp_server_exposes_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     engine = _setup_seeded_db(tmp_path)
     monkeypatch.setenv("DB_PATH", str(tmp_path / "agent.db"))
+    monkeypatch.setenv("CHROMA_PATH", str(tmp_path / "chroma"))
     from backend.db import get_settings
 
     get_settings.cache_clear()
@@ -411,7 +423,7 @@ def test_mcp_server_exposes_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 def test_proposal_schemas_weekend_days_and_validation_errors(tmp_path: Path) -> None:
     engine = _setup_seeded_db(tmp_path)
-    chroma = chromadb.EphemeralClient()
+    chroma, _ = _temp_chroma(tmp_path)
 
     # Valid weekend app_limit proposal + approval preserves days and enforces day applicability.
     p_wknd = agent.propose_action(
@@ -516,7 +528,7 @@ def test_proposal_schemas_weekend_days_and_validation_errors(tmp_path: Path) -> 
 
 def test_real_token_streaming_emits_chunks_before_done(tmp_path: Path) -> None:
     engine = _setup_seeded_db(tmp_path)
-    chroma = chromadb.EphemeralClient()
+    chroma, _ = _temp_chroma(tmp_path)
 
     class _StreamingModel(BaseChatModel):
         @property
@@ -563,7 +575,9 @@ def test_real_token_streaming_emits_chunks_before_done(tmp_path: Path) -> None:
     asyncio.run(_run())
 
 
-def test_topic_labels_indexed_and_raw_titles_never_in_index_or_results(tmp_path: Path) -> None:
+def test_topic_labels_indexed_and_raw_titles_never_in_index_or_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     engine = get_engine(tmp_path / "topics.db")
     init_db(engine)
     with DBSession(engine) as db:
@@ -580,12 +594,32 @@ def test_topic_labels_indexed_and_raw_titles_never_in_index_or_results(tmp_path:
                 duration_minutes=45.0,
             )
         )
+        db.add(
+            Session(
+                start=datetime(2026, 11, 27, 11, 0),
+                end=datetime(2026, 11, 27, 11, 30),
+                process_name="brave.exe",
+                app_label="Brave (github.com)",
+                title="github.com/org/private-repo - Brave",
+                category="deep_work",
+                confidence=0.9,
+                day="2026-11-27",
+                duration_minutes=30.0,
+            )
+        )
         db.commit()
 
     class _FakeClassifier:
         def with_structured_output(self, _schema):
             class _Run:
-                def invoke(self, _msgs):
+                def invoke(self, messages):
+                    if "brave.exe" in messages[1].content.lower():
+                        return {
+                            "category": "deep_work",
+                            "confidence": 0.91,
+                            "reason": "Repo PR review",
+                            "topic_label": "GitHub pull request review",
+                        }
                     return {
                         "category": "deep_work",
                         "confidence": 0.94,
@@ -595,7 +629,8 @@ def test_topic_labels_indexed_and_raw_titles_never_in_index_or_results(tmp_path:
 
             return _Run()
 
-    chroma = chromadb.EphemeralClient()
+    chroma, chroma_dir = _temp_chroma(tmp_path)
+    local_settings = Settings(db_path=str(tmp_path / "topics.db"), chroma_path=str(chroma_dir), allow_cloud_titles=False)
     stats = classify_sessions_in_db(
         engine=engine,
         model=_FakeClassifier(),
@@ -603,20 +638,96 @@ def test_topic_labels_indexed_and_raw_titles_never_in_index_or_results(tmp_path:
         cache={},
         refresh_index=True,
         chroma_client=chroma,
+        chroma_path=chroma_dir,
     )
-    assert stats["classified"] == 1
-    assert stats["indexed_sessions"] == 1
+    assert stats["classified"] == 2
+    assert stats["indexed_sessions"] == 2
 
     col = chroma.get_collection("session_summaries")
     stored = col.get(include=["documents", "metadatas"])
     stored_blob = json.dumps(stored).lower()
     assert "top_secret_file" not in stored_blob
     assert "privateclientrepo" not in stored_blob
+    assert "private-repo" not in stored_blob
     assert "langgraph state machine" in stored_blob
 
-    res = agent.search_history("LangGraph state machine", limit=5, engine=engine, chroma_client=chroma, model_name="ollama:qwen3:8b")
-    res_blob = json.dumps(res).lower()
-    assert "top_secret_file" not in res_blob
-    assert "privateclientrepo" not in res_blob
-    assert res["matches"][0]["topic_label"] == "LangGraph state machine"
-    assert res["matches"][0]["day"] == "2026-11-27"
+    # 1) Local agent + local embeddings: returns topic_label and full domain label.
+    res_local = agent.search_history(
+        "LangGraph state machine",
+        limit=5,
+        engine=engine,
+        chroma_client=chroma,
+        settings=local_settings,
+        model_name="ollama:qwen3:8b",
+    )
+    res_local_blob = json.dumps(res_local).lower()
+    assert "top_secret_file" not in res_local_blob
+    assert "privateclientrepo" not in res_local_blob
+    assert res_local["matches"][0]["topic_label"] == "LangGraph state machine"
+    assert res_local["matches"][0]["day"] == "2026-11-27"
+
+    res_local_browser = agent.search_history(
+        "GitHub pull request review",
+        limit=5,
+        engine=engine,
+        chroma_client=chroma,
+        settings=local_settings,
+        model_name="ollama:qwen3:8b",
+    )
+    assert res_local_browser["matches"][0]["topic_label"] == "GitHub pull request review"
+    assert res_local_browser["matches"][0]["label"] == "Brave (github.com)"
+
+    # 2) Cloud agent + ALLOW_CLOUD_TITLES=false: matches locally on topic_label, hides topic_label text and collapses domains.
+    res_cloud_restricted = agent.search_history(
+        "GitHub pull request review",
+        limit=5,
+        engine=engine,
+        chroma_client=chroma,
+        settings=local_settings,
+        model_name="google_genai:gemini-3.5-flash-lite",
+        allow_cloud_titles=False,
+    )
+    assert res_cloud_restricted["matches"]
+    assert res_cloud_restricted["matches"][0]["day"] == "2026-11-27"
+    assert res_cloud_restricted["matches"][0]["label"] == "Brave"
+    assert res_cloud_restricted["matches"][0]["category"] == "deep_work"
+    assert "topic_label" not in res_cloud_restricted["matches"][0]
+    assert "github pull request review" not in json.dumps(res_cloud_restricted["matches"]).lower()
+    assert "github.com" not in json.dumps(res_cloud_restricted["matches"]).lower()
+
+    # 3) Cloud embedding + ALLOW_CLOUD_TITLES=false (even with local agent): hides topic_label and collapses domains.
+    monkeypatch.setattr(
+        agent,
+        "_resolve_embedding_function",
+        lambda _cfg, allow_cloud_titles=None: (agent.LocalTextEmbeddingFunction(), True),
+    )
+    cloud_emb_settings = Settings(
+        db_path=str(tmp_path / "topics.db"),
+        chroma_path=str(chroma_dir),
+        embedding_model="google_genai:gemini-embedding-001",
+        allow_cloud_titles=False,
+    )
+    res_cloud_emb = agent.search_history(
+        "GitHub",
+        limit=5,
+        engine=engine,
+        chroma_client=chroma,
+        settings=cloud_emb_settings,
+        model_name="ollama:qwen3:8b",
+        allow_cloud_titles=False,
+    )
+    assert res_cloud_emb["matches"]
+    assert "topic_label" not in res_cloud_emb["matches"][0]
+    assert res_cloud_emb["matches"][0]["label"] == "Brave"
+
+    # 4) Cloud agent + ALLOW_CLOUD_TITLES=true: returns topic_label and domain labels.
+    res_cloud_allowed = agent.search_history(
+        "LangGraph state machine",
+        limit=5,
+        engine=engine,
+        chroma_client=chroma,
+        settings=local_settings,
+        model_name="google_genai:gemini-3.5-flash-lite",
+        allow_cloud_titles=True,
+    )
+    assert res_cloud_allowed["matches"][0]["topic_label"] == "LangGraph state machine"

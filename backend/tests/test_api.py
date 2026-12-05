@@ -17,7 +17,7 @@ def _make_seeded_app(tmp_path: Path):
     write_seed_file(output_path=seed_file, days=21, seed=42, end_date=anchor)
     engine = get_engine(tmp_path / "api.db")
     load_seed(engine=engine, seed_path=seed_file)
-    return create_app(engine=engine)
+    return create_app(engine=engine, chroma_path=tmp_path / "chroma")
 
 
 def test_api_metrics_and_privacy(tmp_path: Path) -> None:

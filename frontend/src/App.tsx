@@ -1,19 +1,16 @@
 import { useState } from "react";
+import Chat from "./pages/Chat";
 import Today from "./pages/Today";
 
 const TABS = [
-  { id: "today", label: "Today", phase: "Phase 3" },
-  { id: "chat", label: "Chat", phase: "Phase 6" },
-  { id: "plan", label: "Plan & Memory", phase: "Phase 7" },
-  { id: "evals", label: "Evals", phase: "Phase 8" },
-  { id: "review", label: "Review", phase: "Phase 8" },
+  { id: "today", label: "Today" },
+  { id: "chat", label: "Chat" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
 
 export default function App() {
   const [tab, setTab] = useState<TabId>("today");
-  const current = TABS.find((t) => t.id === tab)!;
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -41,16 +38,7 @@ export default function App() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto p-6">
-        {tab === "today" ? (
-          <Today />
-        ) : (
-          <div className="rounded-lg border border-border bg-card p-6">
-            <h2 className="text-base font-medium">{current.label}</h2>
-            <p className="text-sm text-muted-foreground mt-1">
-              Scheduled for {current.phase}.
-            </p>
-          </div>
-        )}
+        {tab === "today" ? <Today /> : <Chat />}
       </main>
     </div>
   );

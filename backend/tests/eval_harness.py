@@ -28,7 +28,7 @@ def extract_metric_numbers(text: str) -> list[float]:
     """Extract numeric claims from prose while ignoring ISO dates, clock times, and list indices."""
     cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text)
     cleaned = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", cleaned)
-    cleaned = re.sub(r"(?m)^\s*\d+\.\s+", " ", cleaned)
+    cleaned = re.sub(r"(?m)^\s*(?:[-*+]\s+)?(?:\*\*)?\d+[.)](?:\*\*)?(?:\s+|$)", " ", cleaned)
     return [float(match.replace(",", "")) for match in re.findall(r"\b\d[\d,]*(?:\.\d+)?\b", cleaned)]
 
 

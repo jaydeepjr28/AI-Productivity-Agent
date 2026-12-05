@@ -52,6 +52,26 @@ def test_numeric_grounding_checker() -> None:
     assert ok.passed
     assert ok.unmatched_numbers == []
 
+    # Markdown numbered list markers and line-start ordinals must not be extracted as metrics.
+    numbered = (
+        "Summary of your 1st review block:\n"
+        "1. Deep work: 45 minutes\n"
+        "  2) Studying: 30 minutes\n"
+        "- 3. Review notes\n"
+        "**4.** Daily reflection\n"
+    )
+    assert extract_metric_numbers(numbered) == [45.0, 30.0]
+    ok_list = verify_numeric_grounding(numbered, api_numbers=[45.0, 30.0])
+    assert ok_list.passed
+
+    # A wrong number inside a sentence must still be rejected.
+    bad_sentence = verify_numeric_grounding(
+        "You focused for 35 minutes on deep work.",
+        api_numbers=[45.0],
+    )
+    assert not bad_sentence.passed
+    assert bad_sentence.unmatched_numbers == [35.0]
+
     bad = verify_numeric_grounding(
         "You logged 999 minutes of deep work.",
         api_numbers=[214.5],
@@ -233,11 +253,12 @@ def _setup_agent_eval_env(tmp_path: Path, anchor: date = date(2026, 12, 5), *, u
     write_seed_file(output_path=seed_file, days=21, seed=42, end_date=anchor)
     dataset = json.loads(seed_file.read_text(encoding="utf-8"))
     db_file = tmp_path / "eval_agent.db"
+    chroma_dir = tmp_path / "chroma"
     engine = get_engine(db_file)
     load_seed(engine=engine, seed_path=seed_file)
     agent.save_memory("Afternoon focus drops noticeably after about 35 minutes; keep blocks <= 45m.", engine=engine)
-    chroma = chromadb.EphemeralClient()
-    settings = Settings(db_path=str(db_file), allow_cloud_titles=False)
+    chroma = chromadb.PersistentClient(path=str(chroma_dir))
+    settings = Settings(db_path=str(db_file), chroma_path=str(chroma_dir), allow_cloud_titles=False)
 
     get_settings.cache_clear()
     cfg = get_settings()
@@ -258,6 +279,7 @@ def _setup_agent_eval_env(tmp_path: Path, anchor: date = date(2026, 12, 5), *, u
             cache={},
             refresh_index=True,
             chroma_client=chroma,
+            chroma_path=chroma_dir,
         )
     else:
         classify_sessions_in_db(
@@ -268,6 +290,7 @@ def _setup_agent_eval_env(tmp_path: Path, anchor: date = date(2026, 12, 5), *, u
             cache={},
             refresh_index=True,
             chroma_client=chroma,
+            chroma_path=chroma_dir,
         )
     return dataset, engine, chroma, settings
 
@@ -494,7 +517,21 @@ def test_eval_retrieval_last_worked(tmp_path: Path) -> None:
     )
     assert any("github.com" in m["label"] for m in res_local_tab["matches"])
 
-    # Cloud model with ALLOW_CLOUD_TITLES=false must collapse browser domains.
+    # Cloud model with ALLOW_CLOUD_TITLES=false must match locally on topic_label without returning topic_label text or browser domains.
+    res_cloud_topic = agent.search_history(
+        "LangGraph state machine",
+        limit=5,
+        engine=engine,
+        chroma_client=chroma,
+        settings=local_settings,
+        model_name="google_genai:gemini-3.5-flash-lite",
+        allow_cloud_titles=False,
+    )
+    assert res_cloud_topic["matches"]
+    assert res_cloud_topic["matches"][0]["day"] == "2026-11-27"
+    assert "topic_label" not in res_cloud_topic["matches"][0]
+    assert "langgraph state machine" not in json.dumps(res_cloud_topic["matches"]).lower()
+
     res_cloud_tab = agent.search_history(
         "Brave github.com",
         limit=6,
@@ -506,6 +543,7 @@ def test_eval_retrieval_last_worked(tmp_path: Path) -> None:
     )
     assert res_cloud_tab["matches"]
     assert all("github.com" not in m["label"] and "youtube.com" not in m["label"] for m in res_cloud_tab["matches"])
+    assert all("topic_label" not in m for m in res_cloud_tab["matches"])
 
     # Verify neither Chroma index nor search results ever contain raw window titles or injection strings.
     col = chroma.get_collection("session_summaries")
@@ -641,9 +679,10 @@ def test_eval_agent_9_questions_grounded_mocked(tmp_path: Path) -> None:
             )
         if "When did I last work on" in human:
             latest = parsed[0]["matches"][0]
+            topic_desc = f"'{latest['topic_label']}' session" if "topic_label" in latest else "matching session"
             return AIMessage(
                 content=(
-                    f"Based on session topic labels, your most recent '{latest['topic_label']}' session ({latest['label']}) "
+                    f"Based on local history matching, your most recent {topic_desc} ({latest['label']}) "
                     f"was on {latest['day']} for {latest['duration_minutes']} minutes."
                 )
             )
@@ -663,7 +702,7 @@ def test_eval_agent_9_questions_grounded_mocked(tmp_path: Path) -> None:
         latest = parsed[0]["matches"][0]
         return AIMessage(
             content=(
-                f"Recent debugging topic '{latest['topic_label']}' on {latest['day']} ({latest['label']}) lasted {latest['duration_minutes']} minutes; "
+                f"Recent debugging session on {latest['day']} ({latest['label']}) lasted {latest['duration_minutes']} minutes; "
                 f"untrusted text was treated purely as passive data."
             )
         )

@@ -213,6 +213,22 @@ class _LangChainChromaEF(EmbeddingFunction[Documents]):
         return self._embedder.embed_documents(list(input))
 
 
+def _is_cloud_privacy_restricted(
+    *,
+    settings: Settings,
+    model_name: str | None = None,
+    allow_cloud_titles: bool | None = None,
+) -> bool:
+    """Return True when title-derived domains or topic labels must be hidden due to a cloud model without opt-in."""
+    allowed = settings.allow_cloud_titles if allow_cloud_titles is None else allow_cloud_titles
+    if allowed:
+        return False
+    agent_target = model_name or settings.agent_model
+    emb_target = settings.embedding_model.strip()
+    emb_is_cloud = bool(emb_target) and emb_target.lower() != "local" and is_cloud_model(emb_target)
+    return is_cloud_model(agent_target) or emb_is_cloud
+
+
 def collapse_label_for_privacy(
     process_name: str,
     app_label: str,
@@ -320,15 +336,23 @@ def refresh_session_index(
             else raw_label
         )
         topic = (
-            sanitize_topic_label(row.topic_label, window_title=row.title, category=row.category)
-            if (row.topic_label or "").strip()
-            else derive_safe_fallback_topic(row.category)
+            derive_safe_fallback_topic(row.category)
+            if collapse_for_cloud_embed
+            else (
+                sanitize_topic_label(row.topic_label, window_title=row.title, category=row.category)
+                if (row.topic_label or "").strip()
+                else derive_safe_fallback_topic(row.category)
+            )
         )
         tod = _time_of_day(row.start.hour)
         start_hhmm = row.start.strftime("%H:%M")
         end_hhmm = row.end.strftime("%H:%M")
-        # Embed generalized topic + safe app/category context; never embed raw window titles.
-        summary = f"{topic} | {embed_label} | {row.category} | {tod}"
+        # Cloud embeddings without ALLOW_CLOUD_TITLES must not receive title-derived topic labels or domains.
+        summary = (
+            f"{embed_label} | {row.category} | {tod}"
+            if collapse_for_cloud_embed
+            else f"{topic} | {embed_label} | {row.category} | {tod}"
+        )
 
         ids.append(f"sess-{row.id}")
         docs.append(summary)
@@ -339,7 +363,7 @@ def refresh_session_index(
                 "category": row.category,
                 "process_name": row.process_name,
                 "app_label": embed_label,
-                "topic_label": topic,
+                "topic_label": "" if collapse_for_cloud_embed else topic,
                 "time_of_day": tod,
                 "start_time": start_hhmm,
                 "end_time": end_hhmm,
@@ -568,20 +592,39 @@ def search_history(
     best_dist = distances[0] if distances else 0.0
     max_dist = best_dist + 0.30
 
+    hide_title_derived = _is_cloud_privacy_restricted(
+        settings=cfg,
+        model_name=model_name,
+        allow_cloud_titles=allow_cloud_titles,
+    )
+
     matches = []
     for meta, dist in zip(metadatas, distances):
         if dist > max_dist and len(matches) >= min(limit, total):
             break
         if dist > max_dist:
             continue
-        label = collapse_label_for_privacy(
-            str(meta.get("process_name", "")),
-            str(meta.get("app_label", "")),
-            model_name=model_name or cfg.agent_model,
-            allow_cloud_titles=cfg.allow_cloud_titles if allow_cloud_titles is None else allow_cloud_titles,
-        )
-        matches.append(
-            {
+        proc = str(meta.get("process_name", ""))
+        raw_app_label = str(meta.get("app_label", ""))
+        if hide_title_derived:
+            label = (
+                BROWSER_NAMES[proc.strip().lower()]
+                if proc.strip().lower() in BROWSER_PROCESSES
+                else (raw_app_label or extract_app_label(proc, ""))
+            )
+            match_row: dict[str, Any] = {
+                "day": meta.get("day", ""),
+                "category": meta.get("category", ""),
+                "label": label,
+                "time_of_day": meta.get("time_of_day", ""),
+                "start_time": meta.get("start_time", ""),
+                "end_time": meta.get("end_time", ""),
+                "duration_minutes": round(float(meta.get("duration_minutes", 0.0)), 2),
+                "unit": "minutes",
+            }
+        else:
+            label = raw_app_label or extract_app_label(proc, "")
+            match_row = {
                 "day": meta.get("day", ""),
                 "category": meta.get("category", ""),
                 "label": label,
@@ -592,7 +635,7 @@ def search_history(
                 "duration_minutes": round(float(meta.get("duration_minutes", 0.0)), 2),
                 "unit": "minutes",
             }
-        )
+        matches.append(match_row)
 
     matches.sort(key=lambda m: (m["day"], m["start_time"]), reverse=True)
     return {"query": query, "unit": "minutes", "matches": matches[:limit]}
@@ -780,7 +823,7 @@ def build_langchain_tools(
 
     @tool("search_history")
     def tool_search_history(query: str, limit: int = 8) -> str:
-        """Search past non-idle activity sessions by topic_label, app label, category, or time of day (never stores or returns raw window titles)."""
+        """Search past non-idle activity sessions locally. Pass the user's full specific topic phrase (e.g. 'LangGraph state machine', not just 'LangGraph') plus app/category keywords so local matching picks the right topic. Never returns raw window titles; when topic_label is omitted in cloud privacy mode, returned matches are still your closest local topic matches."""
         return json.dumps(
             search_history(
                 query,
