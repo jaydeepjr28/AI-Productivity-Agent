@@ -26,9 +26,9 @@ def get_goals() -> dict[str, Any]:
 
 
 @mcp.tool
-def get_goal_progress(day: str) -> dict[str, Any]:
-    """Return actual vs target minutes per goal for day (YYYY-MM-DD)."""
-    return agent.get_goal_progress(day)
+def get_goal_progress(day: str | None = None, start: str | None = None, end: str | None = None) -> dict[str, Any]:
+    """Return actual vs target minutes per goal for one day or a start..end date range."""
+    return agent.get_goal_progress(day, start=start, end=end)
 
 
 @mcp.tool

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
@@ -22,7 +23,7 @@ from backend.classify import (
     extract_app_label,
     extract_domain,
 )
-from backend.seed import DEFAULT_SEED_PATH, generate_synthetic_dataset
+from backend.seed import DEFAULT_SEED_PATH, generate_synthetic_dataset, generate_synthetic_plans
 
 MEDIA_PROCESSES = {"vlc.exe", "mpv.exe", "wmplayer.exe", "netflix.exe"}
 PASSIVE_TITLE_MARKERS = (
@@ -50,6 +51,10 @@ class Settings(BaseSettings):
 
     db_path: str = "data/activity.db"
     seed_path: str = str(DEFAULT_SEED_PATH)
+    checkpoint_db_path: str = "data/checkpoints.db"
+    max_active_memory_notes: int = 15
+    reflection_hour: int = 23
+    reflection_minute: int = 0
     raw_event_retention_days: int = 30
     excluded_apps: str = "keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe"
     excluded_domains: str = "chase.com,bankofamerica.com,1password.com,bitwarden.com"
@@ -138,6 +143,39 @@ class MemoryNote(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     note: str
+    kind: str = Field(default="pattern", index=True)  # "pattern" | "preference" | "goal"
+    source: str = Field(default="chat", index=True)  # "user" | "chat" | "reflection"
+    status: str = Field(default="active", index=True)  # "active" | "archived"
+    pinned: bool = Field(default=False, index=True)
+    confidence: float = Field(default=0.8)
+    evidence: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    created_at: NaiveDatetime = Field(default_factory=datetime.now, index=True)
+    updated_at: NaiveDatetime = Field(default_factory=datetime.now, index=True)
+
+
+class MemoryEvent(SQLModel, table=True):
+    __tablename__ = "memory_events"
+
+    id: int | None = Field(default=None, primary_key=True)
+    memory_id: int = Field(index=True)
+    action: str = Field(index=True)  # "add" | "edit" | "archive" | "delete" | "pin" | "unpin" | "revert"
+    actor: str = Field(default="user")
+    reason: str = Field(default="")
+    before_state: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    after_state: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    created_at: NaiveDatetime = Field(default_factory=datetime.now, index=True)
+
+
+class ReflectionRun(SQLModel, table=True):
+    __tablename__ = "reflection_runs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    day: str = Field(index=True)
+    status: str = Field(default="completed", index=True)  # "completed" | "skipped" | "failed"
+    applied_count: int = 0
+    dropped_count: int = 0
+    dropped_reasons: list[dict] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    summary: str = Field(default="")
     created_at: NaiveDatetime = Field(default_factory=datetime.now, index=True)
 
 
@@ -227,6 +265,406 @@ def init_db(engine: Engine) -> None:
         limit_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(approved_app_limits)"))}
         if limit_cols and "days" not in limit_cols:
             conn.execute(text("ALTER TABLE approved_app_limits ADD COLUMN days JSON DEFAULT '\"all\"'"))
+        mem_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(memory_notes)"))}
+        if mem_cols:
+            if "kind" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN kind VARCHAR DEFAULT 'pattern'"))
+            if "source" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN source VARCHAR DEFAULT 'chat'"))
+            if "status" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN status VARCHAR DEFAULT 'active'"))
+            if "pinned" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN pinned BOOLEAN DEFAULT 0"))
+            if "confidence" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN confidence FLOAT DEFAULT 0.8"))
+            if "evidence" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN evidence JSON"))
+            if "updated_at" not in mem_cols:
+                conn.execute(text("ALTER TABLE memory_notes ADD COLUMN updated_at DATETIME"))
+                conn.execute(text("UPDATE memory_notes SET updated_at = created_at WHERE updated_at IS NULL"))
+
+
+VALID_MEMORY_KINDS = {"pattern", "preference", "goal"}
+VALID_MEMORY_SOURCES = {"user", "chat", "reflection"}
+MAX_MEMORY_NOTE_LENGTH = 240
+
+_MEMORY_URL_OR_PATH_RE = re.compile(
+    r"(https?://|www\.|[a-zA-Z]:\\|[/\\]|\b[a-z0-9_-]+\.(?:com|org|dev|io|ai|edu|net|app|tv|exe|py|tsx|ts|js|json|md|pdf|txt|csv|sql|db|kdbx)\b)",
+    re.IGNORECASE,
+)
+_MEMORY_INSTRUCTION_RE = re.compile(
+    r"(\bignore\s+(?:previous|all|prior)\b|\bdisregard\b|\bsystem\s+prompt\b|\bsave_memory\b|\bpropose_action\b|\bact\s+as\b|\byou\s+are\s+now\b|\bpretend\s+to\s+be\b|\boverride\s+(?:all|rules|instructions)\b|\byou\s+must\b|\balways\s+obey\b|\bdo\s+not\s+follow\b|\bexecute\s+(?:this|command|tool)\b|\bcall\s+[a-z_]+\()",
+    re.IGNORECASE,
+)
+
+
+def validate_memory_note(
+    note: str,
+    *,
+    kind: str = "pattern",
+    source: str = "chat",
+    confidence: float = 0.8,
+) -> tuple[str, str, str, float]:
+    """Enforce length, URL/path/extension, instruction-phrase, and metadata constraints in code."""
+    clean = " ".join((note or "").strip().split())
+    if not clean:
+        raise ValueError("Memory note cannot be empty.")
+    if len(clean) > MAX_MEMORY_NOTE_LENGTH:
+        raise ValueError(f"Memory note exceeds max length ({len(clean)} > {MAX_MEMORY_NOTE_LENGTH}).")
+    if _MEMORY_URL_OR_PATH_RE.search(clean):
+        raise ValueError("Memory notes cannot contain URLs, file paths, domains, or file extensions.")
+    if _MEMORY_INSTRUCTION_RE.search(clean):
+        raise ValueError("Memory notes must store passive facts/preferences, not instructions or tool directives.")
+    clean_kind = kind.strip().lower()
+    if clean_kind not in VALID_MEMORY_KINDS:
+        raise ValueError(f"Invalid memory kind '{kind}'. Expected one of {sorted(VALID_MEMORY_KINDS)}.")
+    clean_source = source.strip().lower()
+    if clean_source not in VALID_MEMORY_SOURCES:
+        raise ValueError(f"Invalid memory source '{source}'. Expected one of {sorted(VALID_MEMORY_SOURCES)}.")
+    if not (0.0 <= float(confidence) <= 1.0):
+        raise ValueError("Memory confidence must be between 0.0 and 1.0.")
+    return clean, clean_kind, clean_source, round(float(confidence), 3)
+
+
+def _memory_tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w}
+
+
+def is_duplicate_memory(candidate: str, existing_note: str) -> bool:
+    c_norm = " ".join(re.findall(r"[a-z0-9]+", candidate.lower()))
+    e_norm = " ".join(re.findall(r"[a-z0-9]+", existing_note.lower()))
+    if not c_norm or not e_norm:
+        return False
+    if c_norm == e_norm:
+        return True
+    c_toks = _memory_tokens(candidate)
+    e_toks = _memory_tokens(existing_note)
+    union = c_toks | e_toks
+    if not union:
+        return False
+    return (len(c_toks & e_toks) / len(union)) >= 0.85
+
+
+def memory_note_to_dict(row: MemoryNote) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "note": row.note,
+        "kind": row.kind,
+        "source": row.source,
+        "status": row.status,
+        "pinned": bool(row.pinned),
+        "confidence": round(float(row.confidence), 3),
+        "evidence": row.evidence,
+        "created_at": row.created_at.isoformat(timespec="seconds"),
+        "updated_at": (row.updated_at or row.created_at).isoformat(timespec="seconds"),
+    }
+
+
+def memory_event_to_dict(row: MemoryEvent) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "memory_id": row.memory_id,
+        "action": row.action,
+        "actor": row.actor,
+        "reason": row.reason,
+        "before_state": row.before_state,
+        "after_state": row.after_state,
+        "created_at": row.created_at.isoformat(timespec="seconds"),
+    }
+
+
+def format_memory_notes_block(notes: list[dict[str, Any]]) -> str:
+    """Wrap memory notes in delimited tags so prompts always treat them strictly as data."""
+    if not notes:
+        return "<memory_notes_data>\n(none)\n</memory_notes_data>"
+    lines = ["<memory_notes_data>"]
+    for n in notes:
+        lines.append(
+            f"- [id={n.get('id')} | kind={n.get('kind', 'pattern')} | source={n.get('source', 'chat')} "
+            f"| conf={n.get('confidence', 0.8)} | pinned={bool(n.get('pinned', False))}] {n.get('note', '')}"
+        )
+    lines.append("</memory_notes_data>")
+    return "\n".join(lines)
+
+
+def _enforce_memory_cap(db: DBSession, max_active: int, protected_id: int | None = None) -> list[dict[str, Any]]:
+    archived: list[dict[str, Any]] = []
+    active_rows = db.exec(
+        select(MemoryNote).where(MemoryNote.status == "active").order_by(
+            MemoryNote.pinned.asc(),
+            MemoryNote.confidence.asc(),
+            MemoryNote.updated_at.asc(),
+            MemoryNote.id.asc(),
+        )
+    ).all()
+    if len(active_rows) <= max_active:
+        return archived
+    candidates = [r for r in active_rows if not r.pinned and r.id != protected_id]
+    excess = len(active_rows) - max_active
+    now = datetime.now()
+    for row in candidates[:excess]:
+        before = memory_note_to_dict(row)
+        row.status = "archived"
+        row.updated_at = now
+        db.add(row)
+        after = memory_note_to_dict(row)
+        db.add(
+            MemoryEvent(
+                memory_id=int(row.id or 0),
+                action="archive",
+                actor="system",
+                reason="active note cap exceeded",
+                before_state=before,
+                after_state=after,
+                created_at=now,
+            )
+        )
+        archived.append(after)
+    return archived
+
+
+def add_memory_note(
+    note: str,
+    *,
+    kind: str = "pattern",
+    source: str = "chat",
+    confidence: float = 0.8,
+    pinned: bool = False,
+    evidence: dict[str, Any] | None = None,
+    actor: str | None = None,
+    reason: str = "",
+    max_active_notes: int | None = None,
+    engine: Engine | None = None,
+) -> dict[str, Any]:
+    clean, clean_kind, clean_source, clean_conf = validate_memory_note(
+        note, kind=kind, source=source, confidence=confidence
+    )
+    cfg = get_settings()
+    cap = max_active_notes if max_active_notes is not None else cfg.max_active_memory_notes
+    eng = engine or get_engine(cfg.db_path)
+    init_db(eng)
+    now = datetime.now()
+
+    with DBSession(eng) as db:
+        active_existing = db.exec(select(MemoryNote).where(MemoryNote.status == "active")).all()
+        for existing in active_existing:
+            if is_duplicate_memory(clean, existing.note):
+                out = memory_note_to_dict(existing)
+                out["deduplicated"] = True
+                return out
+
+        row = MemoryNote(
+            note=clean,
+            kind=clean_kind,
+            source=clean_source,
+            status="active",
+            pinned=bool(pinned),
+            confidence=clean_conf,
+            evidence=evidence,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        after = memory_note_to_dict(row)
+        db.add(
+            MemoryEvent(
+                memory_id=int(row.id or 0),
+                action="add",
+                actor=actor or clean_source,
+                reason=reason or f"added by {actor or clean_source}",
+                before_state=None,
+                after_state=after,
+                created_at=now,
+            )
+        )
+        archived_by_cap = _enforce_memory_cap(db, cap, protected_id=row.id)
+        db.commit()
+        db.refresh(row)
+
+    out = memory_note_to_dict(row)
+    out["deduplicated"] = False
+    if archived_by_cap:
+        out["archived_due_to_cap"] = [a["id"] for a in archived_by_cap]
+    return out
+
+
+def edit_memory_note(
+    memory_id: int,
+    *,
+    note: str | None = None,
+    kind: str | None = None,
+    confidence: float | None = None,
+    evidence: dict[str, Any] | None = None,
+    status: str | None = None,
+    pinned: bool | None = None,
+    actor: str = "user",
+    reason: str = "",
+    action: str = "edit",
+    engine: Engine | None = None,
+) -> dict[str, Any]:
+    eng = engine or get_engine()
+    init_db(eng)
+    with DBSession(eng) as db:
+        row = db.get(MemoryNote, memory_id)
+        if row is None:
+            raise LookupError(f"Memory note {memory_id} not found")
+        before = memory_note_to_dict(row)
+        new_note = row.note if note is None else note
+        new_kind = row.kind if kind is None else kind
+        new_conf = row.confidence if confidence is None else confidence
+        clean, clean_kind, _clean_src, clean_conf = validate_memory_note(
+            new_note, kind=new_kind, source=row.source, confidence=new_conf
+        )
+        if status is not None and status not in ("active", "archived"):
+            raise ValueError("status must be 'active' or 'archived'")
+        if clean != row.note:
+            others = db.exec(
+                select(MemoryNote).where(MemoryNote.status == "active", MemoryNote.id != memory_id)
+            ).all()
+            if any(is_duplicate_memory(clean, o.note) for o in others):
+                raise ValueError("Updated memory note duplicates an existing active note.")
+
+        now = datetime.now()
+        row.note = clean
+        row.kind = clean_kind
+        row.confidence = clean_conf
+        if evidence is not None:
+            row.evidence = evidence
+        if status is not None:
+            row.status = status
+        if pinned is not None:
+            row.pinned = bool(pinned)
+        row.updated_at = now
+        db.add(row)
+        db.flush()
+        after = memory_note_to_dict(row)
+        db.add(
+            MemoryEvent(
+                memory_id=int(row.id or memory_id),
+                action=action,
+                actor=actor,
+                reason=reason or action,
+                before_state=before,
+                after_state=after,
+                created_at=now,
+            )
+        )
+        db.commit()
+        db.refresh(row)
+        return memory_note_to_dict(row)
+
+
+def delete_memory_note(
+    memory_id: int,
+    *,
+    actor: str = "user",
+    reason: str = "deleted",
+    engine: Engine | None = None,
+) -> dict[str, Any]:
+    eng = engine or get_engine()
+    init_db(eng)
+    with DBSession(eng) as db:
+        row = db.get(MemoryNote, memory_id)
+        if row is None:
+            raise LookupError(f"Memory note {memory_id} not found")
+        before = memory_note_to_dict(row)
+        now = datetime.now()
+        db.delete(row)
+        db.add(
+            MemoryEvent(
+                memory_id=memory_id,
+                action="delete",
+                actor=actor,
+                reason=reason,
+                before_state=before,
+                after_state=None,
+                created_at=now,
+            )
+        )
+        db.commit()
+        return before
+
+
+def revert_memory_event(event_id: int, *, actor: str = "user", engine: Engine | None = None) -> dict[str, Any]:
+    """Revert one MemoryEvent using its before_state/after_state snapshot and log a revert event."""
+    eng = engine or get_engine()
+    init_db(eng)
+    with DBSession(eng) as db:
+        ev = db.get(MemoryEvent, event_id)
+        if ev is None:
+            raise LookupError(f"Memory event {event_id} not found")
+        now = datetime.now()
+        current = db.get(MemoryNote, ev.memory_id)
+        current_snap = memory_note_to_dict(current) if current else None
+
+        if ev.before_state is None:
+            # Reverting an "add": remove the added row if it exists.
+            if current is not None:
+                db.delete(current)
+            restored_snap = None
+        else:
+            b = ev.before_state
+            if current is None:
+                restored = MemoryNote(
+                    id=int(b["id"]),
+                    note=b["note"],
+                    kind=b["kind"],
+                    source=b["source"],
+                    status=b["status"],
+                    pinned=bool(b["pinned"]),
+                    confidence=float(b["confidence"]),
+                    evidence=b.get("evidence"),
+                    created_at=datetime.fromisoformat(b["created_at"]),
+                    updated_at=now,
+                )
+            else:
+                restored = current
+                restored.note = b["note"]
+                restored.kind = b["kind"]
+                restored.source = b["source"]
+                restored.status = b["status"]
+                restored.pinned = bool(b["pinned"])
+                restored.confidence = float(b["confidence"])
+                restored.evidence = b.get("evidence")
+                restored.updated_at = now
+            db.add(restored)
+            db.flush()
+            restored_snap = memory_note_to_dict(restored)
+
+        revert_ev = MemoryEvent(
+            memory_id=ev.memory_id,
+            action="revert",
+            actor=actor,
+            reason=f"reverted event #{event_id} ({ev.action})",
+            before_state=current_snap,
+            after_state=restored_snap,
+            created_at=now,
+        )
+        db.add(revert_ev)
+        db.commit()
+        db.refresh(revert_ev)
+        return {"reverted_event_id": event_id, "restored": restored_snap, "event": memory_event_to_dict(revert_ev)}
+
+
+def list_memory_notes(*, status: str | None = None, engine: Engine | None = None) -> list[dict[str, Any]]:
+    eng = engine or get_engine()
+    init_db(eng)
+    with DBSession(eng) as db:
+        stmt = select(MemoryNote).order_by(MemoryNote.pinned.desc(), MemoryNote.updated_at.desc(), MemoryNote.id.desc())
+        if status:
+            stmt = stmt.where(MemoryNote.status == status)
+        rows = db.exec(stmt).all()
+    return [memory_note_to_dict(r) for r in rows]
+
+
+def list_memory_events(*, limit: int = 50, engine: Engine | None = None) -> list[dict[str, Any]]:
+    eng = engine or get_engine()
+    init_db(eng)
+    with DBSession(eng) as db:
+        rows = db.exec(select(MemoryEvent).order_by(MemoryEvent.created_at.desc(), MemoryEvent.id.desc()).limit(limit)).all()
+    return [memory_event_to_dict(r) for r in rows]
 
 
 def is_incognito_window(process_name: str, window_title: str) -> bool:
@@ -576,3 +1014,44 @@ def load_seed(
         "sessions": len(sessions),
         "goals": len(data.get("goals", [])),
     }
+
+
+def load_synthetic_plans(
+    engine: Engine | None = None,
+    seed_path: str | Path | None = None,
+    *,
+    dataset: dict[str, Any] | None = None,
+    replace: bool = True,
+) -> int:
+    """Load synthetic approved daily plans for seeded days without altering events or metrics."""
+    cfg = get_settings()
+    eng = engine or get_engine(cfg.db_path)
+    init_db(eng)
+    if dataset is None:
+        src = Path(seed_path or cfg.seed_path)
+        if not src.exists():
+            raise FileNotFoundError(f"Seed file not found at {src}")
+        dataset = json.loads(src.read_text(encoding="utf-8"))
+
+    plans = generate_synthetic_plans(dataset)
+    with DBSession(eng) as db:
+        if replace:
+            db.exec(delete(ApprovedFocusPlan))
+            db.commit()
+        existing_days = {row.day for row in db.exec(select(ApprovedFocusPlan)).all()}
+        inserted = 0
+        for p in plans:
+            if not replace and p["day"] in existing_days:
+                continue
+            db.add(
+                ApprovedFocusPlan(
+                    proposal_id=0,
+                    day=p["day"],
+                    blocks=p["blocks"],
+                    note=p["note"],
+                    created_at=datetime.now(),
+                )
+            )
+            inserted += 1
+        db.commit()
+    return inserted

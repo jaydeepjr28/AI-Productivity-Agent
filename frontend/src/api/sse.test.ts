@@ -86,4 +86,32 @@ describe("createSseParser", () => {
       },
     ]);
   });
+
+  it("handles \\r\\n line endings and \\r\\n\\r\\n event separators", () => {
+    const parser = createSseParser();
+    const part1 =
+      'event: tool_call\r\n' +
+      'data: {"id":"tc_crlf","name":"get_goals","args":{}}\r\n\r\n' +
+      'event: token\r\n' +
+      'data: {"text":\r\n' +
+      'data: "Line1"}\r\n\r';
+    const first = parser.push(part1);
+    expect(first).toEqual([
+      {
+        event: "tool_call",
+        data: { id: "tc_crlf", name: "get_goals", args: {} },
+      },
+    ]);
+
+    const part2 =
+      '\n' +
+      'event: done\r\n' +
+      'data: {"thread_id":"t-crlf","answer":"Line1"}\r\n\r\n';
+    const second = parser.push(part2);
+    expect(second).toEqual([
+      { event: "token", data: { text: "Line1" } },
+      { event: "done", data: { thread_id: "t-crlf", answer: "Line1" } },
+    ]);
+    expect(parser.flush()).toEqual([]);
+  });
 });

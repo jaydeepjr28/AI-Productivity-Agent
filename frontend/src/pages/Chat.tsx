@@ -23,7 +23,9 @@ import {
   ApiError,
   useProposalDecision,
   useProposals,
+  useThreadMessages,
   type ProposalPublic,
+  type ThreadMessagePublic,
 } from "@/api/client";
 import {
   streamChat,
@@ -124,6 +126,29 @@ function formatErrorBanner(rawMessage: string): { friendly: string; raw?: string
     };
   }
   return { friendly: rawMessage || "Something went wrong while streaming the response." };
+}
+
+function mapHistoryMessages(rows: ThreadMessagePublic[]): ChatMessage[] {
+  return rows.map((row) => ({
+    id: row.id,
+    role: row.role,
+    content: row.content,
+    streaming: false,
+    tools: (row.tools ?? []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      args: (t.args ?? {}) as Record<string, unknown>,
+      summary: t.summary || undefined,
+      status: "done",
+    })),
+    memoryUsed: (row.memory_used ?? []).map((n) => ({
+      id: Number(n.id ?? 0),
+      note: String(n.note ?? ""),
+      created_at: String(n.created_at ?? ""),
+    })),
+    proposals: (row.proposals ?? []) as unknown as ProposalEventData[],
+    trailOpen: false,
+  }));
 }
 
 function formatDaysLabel(days: unknown): string {
@@ -333,7 +358,7 @@ function ReasoningTrail({
   );
 }
 
-function ProposalCard({
+export function ProposalCard({
   proposal,
   compact = false,
 }: {
@@ -536,8 +561,10 @@ export default function Chat() {
   const abortRef = useRef<AbortController | null>(null);
   const scrollBoxRef = useRef<HTMLDivElement | null>(null);
   const autoFollowRef = useRef(true);
+  const hydratedThreadRef = useRef<string | null>(null);
 
   const proposalsQuery = useProposals();
+  const threadHistoryQuery = useThreadMessages(threadId, !isStreaming);
   const liveProposalsById = useMemo(() => {
     const map = new Map<number, ProposalPublic>();
     for (const p of proposalsQuery.data?.proposals ?? []) {
@@ -545,6 +572,21 @@ export default function Chat() {
     }
     return map;
   }, [proposalsQuery.data]);
+
+  useEffect(() => {
+    if (
+      isStreaming ||
+      hydratedThreadRef.current === threadId ||
+      !threadHistoryQuery.data ||
+      threadHistoryQuery.data.thread_id !== threadId
+    ) {
+      return;
+    }
+    hydratedThreadRef.current = threadId;
+    if (threadHistoryQuery.data.messages.length > 0) {
+      setMessages(mapHistoryMessages(threadHistoryQuery.data.messages));
+    }
+  }, [threadId, isStreaming, threadHistoryQuery.data]);
 
   useEffect(() => {
     saveThreadMessages(threadId, messages);
@@ -583,6 +625,7 @@ export default function Chat() {
       // Ignore storage failures cleanly.
     }
     setThreadId(next);
+    hydratedThreadRef.current = null;
     setMessages([]);
     setIsStreaming(false);
     autoFollowRef.current = true;

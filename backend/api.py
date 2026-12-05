@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
+import sqlite3
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -16,15 +17,40 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session as DBSession
 from sqlmodel import func, select
 
-from backend.agent import AppLimitDetails, FocusPlanDetails, build_agent_graph, stream_agent_events
+from backend.agent import (
+    AppLimitDetails,
+    FocusPlanDetails,
+    build_agent_graph,
+    create_sqlite_checkpointer,
+    get_thread_history,
+    stream_agent_events,
+)
 from backend.db import (
     ApprovedAppLimit,
     ApprovedFocusPlan,
     Goal,
+    MemoryNote,
     Proposal,
     Session,
+    add_memory_note,
+    delete_memory_note,
+    edit_memory_note,
     get_engine,
+    get_settings,
     init_db,
+    list_memory_events,
+    list_memory_notes,
+    revert_memory_event,
+)
+from backend.reflect import (
+    compute_patterns,
+    compute_plan_adherence,
+    get_latest_data_day,
+    get_plans,
+    list_reflection_runs,
+    plan_day,
+    run_nightly_reflection,
+    start_reflection_scheduler,
 )
 
 
@@ -123,23 +149,252 @@ class ChatSSEEventDoc(BaseModel):
     data: dict[str, Any]
 
 
+class ThreadToolSummary(BaseModel):
+    id: str
+    name: str
+    args: dict[str, Any] = Field(default_factory=dict)
+    summary: str = ""
+    status: str = "done"
+
+
+class ThreadMessagePublic(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    tools: list[ThreadToolSummary] = Field(default_factory=list)
+    memory_used: list[dict[str, Any]] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ThreadMessagesResponse(BaseModel):
+    thread_id: str
+    messages: list[ThreadMessagePublic]
+
+
+class PlanBlockPublic(BaseModel):
+    start: str
+    end: str
+    category: str
+    label: str = ""
+
+
+class ApprovedPlanPublic(BaseModel):
+    id: int
+    proposal_id: int
+    day: str
+    blocks: list[PlanBlockPublic]
+    note: str = ""
+    created_at: str
+
+
+class PlansResponse(BaseModel):
+    day: str
+    plan: ApprovedPlanPublic | None = None
+    plans: list[ApprovedPlanPublic] = Field(default_factory=list)
+
+
+class CategoryMinutesPublic(BaseModel):
+    category: str
+    minutes: float
+
+
+class BlockAdherencePublic(BaseModel):
+    index: int
+    start: str
+    end: str
+    category: str
+    label: str = ""
+    planned_minutes: float
+    matched_minutes: float
+    completion_pct: float
+    instead: list[CategoryMinutesPublic] = Field(default_factory=list)
+
+
+class PlanAdherenceResponse(BaseModel):
+    day: str
+    has_plan: bool
+    unit: Literal["minutes"] = "minutes"
+    plan: ApprovedPlanPublic | None = None
+    total_planned_minutes: float
+    total_matched_minutes: float
+    overall_completion_pct: float
+    blocks: list[BlockAdherencePublic] = Field(default_factory=list)
+    gap_categories: list[CategoryMinutesPublic] = Field(default_factory=list)
+    day_category_totals: dict[str, float] = Field(default_factory=dict)
+
+
+class PatternsResponse(BaseModel):
+    start: str
+    end: str
+    days_count: int
+    active_days: int
+    metrics: dict[str, dict[str, Any]]
+    morning_vs_afternoon: dict[str, Any]
+    focus_before_switch: dict[str, Any]
+    switch_rate: dict[str, Any]
+    best_and_worst_hours_by_category: dict[str, dict[str, Any]]
+
+
+class MemoryNotePublic(BaseModel):
+    id: int
+    note: str
+    kind: str
+    source: str
+    status: str
+    pinned: bool
+    confidence: float
+    evidence: dict[str, Any] | None = None
+    created_at: str
+    updated_at: str
+    deduplicated: bool | None = None
+    archived_due_to_cap: list[int] | None = None
+
+
+class MemoryListResponse(BaseModel):
+    notes: list[MemoryNotePublic]
+
+
+class MemoryCreateRequest(BaseModel):
+    note: str = Field(min_length=1)
+    kind: Literal["pattern", "preference", "goal"] = "preference"
+    confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+    pinned: bool = False
+    evidence: dict[str, Any] | None = None
+
+
+class MemoryUpdateRequest(BaseModel):
+    note: str | None = None
+    kind: Literal["pattern", "preference", "goal"] | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    pinned: bool | None = None
+    status: Literal["active", "archived"] | None = None
+
+
+class MemoryPinRequest(BaseModel):
+    pinned: bool
+
+
+class MemoryEventPublic(BaseModel):
+    id: int
+    memory_id: int
+    action: str
+    actor: str
+    reason: str
+    before_state: dict[str, Any] | None = None
+    after_state: dict[str, Any] | None = None
+    created_at: str
+
+
+class MemoryEventsResponse(BaseModel):
+    events: list[MemoryEventPublic]
+
+
+class MemoryRevertResponse(BaseModel):
+    reverted_event_id: int
+    restored: MemoryNotePublic | None = None
+    event: MemoryEventPublic
+
+
+class ReflectionRunResult(BaseModel):
+    run_id: int | None = None
+    day: str
+    status: str
+    already_ran: bool = False
+    applied_count: int = 0
+    dropped_count: int = 0
+    applied_changes: list[dict[str, Any]] = Field(default_factory=list)
+    dropped_changes: list[dict[str, Any]] = Field(default_factory=list)
+    summary: str = ""
+
+
+class ReflectionRunSummaryPublic(BaseModel):
+    id: int
+    day: str
+    status: str
+    applied_count: int
+    dropped_count: int
+    dropped_reasons: list[str] = Field(default_factory=list)
+    summary: str = ""
+    created_at: str
+
+
+class ReflectionRunsResponse(BaseModel):
+    runs: list[ReflectionRunSummaryPublic]
+
+
+class PlanDayResponse(BaseModel):
+    proposal: ProposalPublic
+    cited_memory: list[MemoryNotePublic] = Field(default_factory=list)
+    afternoon_block_cap_minutes: int
+    patterns_range: str
+
+
 def create_app(
     db_path: str | Path | None = None,
     engine: Engine | None = None,
     *,
     agent_model: Any | None = None,
+    reflection_model: Any | None = None,
     chroma_client: Any | None = None,
     chroma_path: str | Path | None = None,
+    checkpoint_db_path: str | Path | None = None,
+    checkpointer: Any | None = None,
+    enable_scheduler: bool | None = None,
     today: str | None = None,
 ) -> FastAPI:
+    cfg = get_settings()
     eng = engine or get_engine(db_path)
-    checkpointer = InMemorySaver()
+    is_isolated_test = db_path is not None or engine is not None
+    cp_path: str | Path | None = (
+        checkpoint_db_path
+        if checkpoint_db_path is not None
+        else (None if is_isolated_test else cfg.checkpoint_db_path)
+    )
+    scheduler_enabled = enable_scheduler if enable_scheduler is not None else (not is_isolated_test)
+
+    active_checkpointer: Any | None = checkpointer
+    cp_conn: sqlite3.Connection | None = None
+    scheduler: Any | None = None
     cached_graph: Any | None = None
+
+    def _ensure_checkpointer() -> Any:
+        nonlocal active_checkpointer, cp_conn
+        if active_checkpointer is None:
+            if cp_path is not None and str(cp_path) != ":memory:":
+                active_checkpointer, cp_conn = create_sqlite_checkpointer(cp_path)
+            else:
+                active_checkpointer = InMemorySaver()
+        return active_checkpointer
+
+    def _ensure_graph() -> Any:
+        nonlocal cached_graph
+        if cached_graph is None:
+            cached_graph = build_agent_graph(
+                engine=eng,
+                chroma_client=chroma_client,
+                chroma_path=chroma_path,
+                model=agent_model,
+                settings=cfg,
+                checkpointer=_ensure_checkpointer(),
+                today=today,
+            )
+        return cached_graph
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        nonlocal scheduler
         init_db(eng)
-        yield
+        _ensure_checkpointer()
+        if scheduler_enabled:
+            scheduler = start_reflection_scheduler(eng, cfg)
+        try:
+            yield
+        finally:
+            if scheduler is not None:
+                scheduler.shutdown(wait=False)
+                scheduler = None
+            if cp_conn is not None:
+                cp_conn.close()
 
     application = FastAPI(
         title="AI Productivity Agent API",
@@ -415,22 +670,13 @@ def create_app(
         },
     )
     def chat(req: ChatRequest) -> StreamingResponse:
-        nonlocal cached_graph
-        if cached_graph is None:
-            cached_graph = build_agent_graph(
-                engine=eng,
-                chroma_client=chroma_client,
-                chroma_path=chroma_path,
-                model=agent_model,
-                checkpointer=checkpointer,
-                today=today,
-            )
+        graph = _ensure_graph()
 
         def event_stream():
             for ev in stream_agent_events(
                 req.message,
                 thread_id=req.thread_id,
-                graph=cached_graph,
+                graph=graph,
             ):
                 yield f"event: {ev['event']}\ndata: {json.dumps(ev['data'])}\n\n"
 
@@ -439,6 +685,197 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @application.get("/chat/threads/{thread_id}/messages", response_model=ThreadMessagesResponse)
+    def get_chat_thread_messages(thread_id: str) -> ThreadMessagesResponse:
+        graph = _ensure_graph()
+        history = get_thread_history(graph, thread_id)
+        return ThreadMessagesResponse(
+            thread_id=thread_id,
+            messages=[ThreadMessagePublic.model_validate(m) for m in history],
+        )
+
+    @application.get("/plans", response_model=PlansResponse)
+    def list_plans(day: str | None = Query(default=None, description="YYYY-MM-DD")) -> PlansResponse:
+        target_day = day or get_latest_data_day(eng)
+        try:
+            res = get_plans(target_day, engine=eng, settings=cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return PlansResponse.model_validate(res)
+
+    @application.get("/plans/adherence", response_model=PlanAdherenceResponse)
+    def get_plan_adherence(day: str | None = Query(default=None, description="YYYY-MM-DD")) -> PlanAdherenceResponse:
+        target_day = day or get_latest_data_day(eng)
+        try:
+            res = compute_plan_adherence(target_day, engine=eng, settings=cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return PlanAdherenceResponse.model_validate(res)
+
+    @application.post("/plans/propose", response_model=PlanDayResponse)
+    def propose_day_plan(
+        day: str | None = Query(default=None, description="YYYY-MM-DD"),
+        db: DBSession = Depends(get_db),
+    ) -> PlanDayResponse:
+        target_day = day or get_latest_data_day(eng)
+        try:
+            res = plan_day(target_day, engine=eng, settings=cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        prop_id = int(res["proposal"]["proposal_id"])
+        row = db.get(Proposal, prop_id)
+        if row is None:
+            raise HTTPException(status_code=500, detail="Generated proposal could not be loaded")
+        return PlanDayResponse(
+            proposal=_to_proposal_public(row),
+            cited_memory=[MemoryNotePublic.model_validate(n) for n in res.get("cited_memory", [])],
+            afternoon_block_cap_minutes=int(res["afternoon_block_cap_minutes"]),
+            patterns_range=str(res["patterns_range"]),
+        )
+
+    @application.get("/patterns", response_model=PatternsResponse)
+    def get_patterns(
+        start: str | None = Query(default=None, description="YYYY-MM-DD"),
+        end: str | None = Query(default=None, description="YYYY-MM-DD"),
+        db: DBSession = Depends(get_db),
+    ) -> PatternsResponse:
+        resolved_end = end or get_latest_data_day(eng)
+        if start is None:
+            min_day = db.exec(select(func.min(Session.day))).one()
+            default_start = (date.fromisoformat(resolved_end) - timedelta(days=20)).isoformat()
+            resolved_start = max(min_day, default_start) if min_day else default_start
+        else:
+            resolved_start = start
+        try:
+            res = compute_patterns(resolved_start, resolved_end, engine=eng, settings=cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return PatternsResponse.model_validate(res)
+
+    @application.get("/memory", response_model=MemoryListResponse)
+    def get_memory_list(
+        status: Literal["active", "archived"] | None = Query(default=None),
+    ) -> MemoryListResponse:
+        notes = list_memory_notes(status=status, engine=eng)
+        return MemoryListResponse(notes=[MemoryNotePublic.model_validate(n) for n in notes])
+
+    @application.post("/memory", response_model=MemoryNotePublic)
+    def create_memory(req: MemoryCreateRequest) -> MemoryNotePublic:
+        try:
+            created = add_memory_note(
+                req.note,
+                kind=req.kind,
+                source="user",
+                confidence=req.confidence,
+                pinned=req.pinned,
+                evidence=req.evidence,
+                actor="user",
+                reason="created via UI",
+                engine=eng,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return MemoryNotePublic.model_validate(created)
+
+    @application.patch("/memory/{memory_id}", response_model=MemoryNotePublic)
+    def patch_memory(memory_id: int, req: MemoryUpdateRequest) -> MemoryNotePublic:
+        try:
+            updated = edit_memory_note(
+                memory_id,
+                note=req.note,
+                kind=req.kind,
+                confidence=req.confidence,
+                pinned=req.pinned,
+                status=req.status,
+                actor="user",
+                reason="edited via UI",
+                action="archive" if req.status == "archived" and req.note is None else "edit",
+                engine=eng,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return MemoryNotePublic.model_validate(updated)
+
+    @application.post("/memory/{memory_id}/pin", response_model=MemoryNotePublic)
+    def toggle_pin_memory(
+        memory_id: int,
+        req: MemoryPinRequest | None = None,
+        db: DBSession = Depends(get_db),
+    ) -> MemoryNotePublic:
+        row = db.get(MemoryNote, memory_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Memory note {memory_id} not found")
+        target_pin = (not row.pinned) if req is None else req.pinned
+        updated = edit_memory_note(
+            memory_id,
+            pinned=target_pin,
+            actor="user",
+            reason="pinned via UI" if target_pin else "unpinned via UI",
+            action="pin" if target_pin else "unpin",
+            engine=eng,
+        )
+        return MemoryNotePublic.model_validate(updated)
+
+    @application.post("/memory/{memory_id}/archive", response_model=MemoryNotePublic)
+    def archive_memory(memory_id: int) -> MemoryNotePublic:
+        try:
+            updated = edit_memory_note(
+                memory_id,
+                status="archived",
+                actor="user",
+                reason="archived via UI",
+                action="archive",
+                engine=eng,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return MemoryNotePublic.model_validate(updated)
+
+    @application.delete("/memory/{memory_id}", response_model=MemoryNotePublic)
+    def remove_memory(memory_id: int) -> MemoryNotePublic:
+        try:
+            deleted = delete_memory_note(memory_id, actor="user", reason="deleted via UI", engine=eng)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return MemoryNotePublic.model_validate(deleted)
+
+    @application.get("/memory/events", response_model=MemoryEventsResponse)
+    def get_memory_events(limit: int = Query(default=50, ge=1, le=200)) -> MemoryEventsResponse:
+        events = list_memory_events(limit=limit, engine=eng)
+        return MemoryEventsResponse(events=[MemoryEventPublic.model_validate(e) for e in events])
+
+    @application.post("/memory/events/{event_id}/revert", response_model=MemoryRevertResponse)
+    def revert_memory(event_id: int) -> MemoryRevertResponse:
+        try:
+            res = revert_memory_event(event_id, actor="user", engine=eng)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return MemoryRevertResponse.model_validate(res)
+
+    @application.post("/reflect", response_model=ReflectionRunResult)
+    def trigger_reflection(
+        day: str | None = Query(default=None, description="YYYY-MM-DD"),
+        force: bool = Query(default=False),
+    ) -> ReflectionRunResult:
+        try:
+            res = run_nightly_reflection(
+                day=day,
+                force=force,
+                engine=eng,
+                settings=cfg,
+                model=reflection_model,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return ReflectionRunResult.model_validate(res)
+
+    @application.get("/reflect/runs", response_model=ReflectionRunsResponse)
+    def get_reflection_runs(limit: int = Query(default=25, ge=1, le=100)) -> ReflectionRunsResponse:
+        runs = list_reflection_runs(limit=limit, engine=eng)
+        return ReflectionRunsResponse.model_validate({"runs": runs})
 
     return application
 

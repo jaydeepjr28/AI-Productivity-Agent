@@ -558,6 +558,34 @@ def _compute_expected_summary(blocks: list[ActivityBlockSeed], goals: list[GoalS
     }
 
 
+def generate_synthetic_plans(dataset: dict) -> list[dict]:
+    """Generate realistic past approved daily plans for seeded days (additive only; never alters events)."""
+    summary = dataset["expected_summary"]
+    days = sorted(summary["daily_minutes_by_category"].keys())
+    plans: list[dict] = []
+    for day_str in days:
+        dt = date.fromisoformat(day_str)
+        if dt.weekday() < 5:
+            blocks = [
+                {"start": f"{day_str}T09:30:00", "end": f"{day_str}T10:15:00", "category": "deep_work", "label": "Morning deep work 1"},
+                {"start": f"{day_str}T10:25:00", "end": f"{day_str}T10:50:00", "category": "studying", "label": "Technical docs study"},
+                {"start": f"{day_str}T11:05:00", "end": f"{day_str}T11:50:00", "category": "deep_work", "label": "Morning deep work 2"},
+                {"start": f"{day_str}T13:15:00", "end": f"{day_str}T13:50:00", "category": "debugging", "label": "Afternoon debugging"},
+                {"start": f"{day_str}T14:00:00", "end": f"{day_str}T14:35:00", "category": "deep_work", "label": "Afternoon implementation"},
+                {"start": f"{day_str}T14:45:00", "end": f"{day_str}T15:15:00", "category": "tutorial", "label": "Technical tutorial"},
+            ]
+            note = "Seeded weekday schedule (45m morning blocks, 35m afternoon blocks)"
+        else:
+            blocks = [
+                {"start": f"{day_str}T10:05:00", "end": f"{day_str}T10:40:00", "category": "studying", "label": "Weekend study"},
+                {"start": f"{day_str}T10:45:00", "end": f"{day_str}T11:30:00", "category": "deep_work", "label": "Weekend coding"},
+                {"start": f"{day_str}T11:35:00", "end": f"{day_str}T12:05:00", "category": "tutorial", "label": "Weekend tutorial"},
+            ]
+            note = "Seeded weekend schedule"
+        plans.append({"day": day_str, "blocks": blocks, "note": note})
+    return plans
+
+
 def write_seed_file(output_path: Path = DEFAULT_SEED_PATH, **kwargs) -> Path:
     dataset = generate_synthetic_dataset(**kwargs)
     output_path.parent.mkdir(parents=True, exist_ok=True)

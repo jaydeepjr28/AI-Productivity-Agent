@@ -140,10 +140,282 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/chat/threads/{thread_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Chat Thread Messages */
+        get: operations["get_chat_thread_messages_chat_threads__thread_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Plans */
+        get: operations["list_plans_plans_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plans/adherence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Plan Adherence */
+        get: operations["get_plan_adherence_plans_adherence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/plans/propose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Propose Day Plan */
+        post: operations["propose_day_plan_plans_propose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/patterns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Patterns */
+        get: operations["get_patterns_patterns_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Memory List */
+        get: operations["get_memory_list_memory_get"];
+        put?: never;
+        /** Create Memory */
+        post: operations["create_memory_memory_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/{memory_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Memory */
+        delete: operations["remove_memory_memory__memory_id__delete"];
+        options?: never;
+        head?: never;
+        /** Patch Memory */
+        patch: operations["patch_memory_memory__memory_id__patch"];
+        trace?: never;
+    };
+    "/memory/{memory_id}/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Toggle Pin Memory */
+        post: operations["toggle_pin_memory_memory__memory_id__pin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/{memory_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive Memory */
+        post: operations["archive_memory_memory__memory_id__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Memory Events */
+        get: operations["get_memory_events_memory_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/events/{event_id}/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revert Memory */
+        post: operations["revert_memory_memory_events__event_id__revert_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reflect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger Reflection */
+        post: operations["trigger_reflection_reflect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reflect/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Reflection Runs */
+        get: operations["get_reflection_runs_reflect_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ApprovedPlanPublic */
+        ApprovedPlanPublic: {
+            /** Id */
+            id: number;
+            /** Proposal Id */
+            proposal_id: number;
+            /** Day */
+            day: string;
+            /** Blocks */
+            blocks: components["schemas"]["PlanBlockPublic"][];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** BlockAdherencePublic */
+        BlockAdherencePublic: {
+            /** Index */
+            index: number;
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Category */
+            category: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /** Planned Minutes */
+            planned_minutes: number;
+            /** Matched Minutes */
+            matched_minutes: number;
+            /** Completion Pct */
+            completion_pct: number;
+            /** Instead */
+            instead?: components["schemas"]["CategoryMinutesPublic"][];
+        };
+        /** CategoryMinutesPublic */
+        CategoryMinutesPublic: {
+            /** Category */
+            category: string;
+            /** Minutes */
+            minutes: number;
+        };
         /** ChatRequest */
         ChatRequest: {
             /** Message */
@@ -209,6 +481,213 @@ export interface components {
             /** Max Day */
             max_day?: string | null;
         };
+        /** MemoryCreateRequest */
+        MemoryCreateRequest: {
+            /** Note */
+            note: string;
+            /**
+             * Kind
+             * @default preference
+             * @enum {string}
+             */
+            kind: "pattern" | "preference" | "goal";
+            /**
+             * Confidence
+             * @default 0.9
+             */
+            confidence: number;
+            /**
+             * Pinned
+             * @default false
+             */
+            pinned: boolean;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** MemoryEventPublic */
+        MemoryEventPublic: {
+            /** Id */
+            id: number;
+            /** Memory Id */
+            memory_id: number;
+            /** Action */
+            action: string;
+            /** Actor */
+            actor: string;
+            /** Reason */
+            reason: string;
+            /** Before State */
+            before_state?: {
+                [key: string]: unknown;
+            } | null;
+            /** After State */
+            after_state?: {
+                [key: string]: unknown;
+            } | null;
+            /** Created At */
+            created_at: string;
+        };
+        /** MemoryEventsResponse */
+        MemoryEventsResponse: {
+            /** Events */
+            events: components["schemas"]["MemoryEventPublic"][];
+        };
+        /** MemoryListResponse */
+        MemoryListResponse: {
+            /** Notes */
+            notes: components["schemas"]["MemoryNotePublic"][];
+        };
+        /** MemoryNotePublic */
+        MemoryNotePublic: {
+            /** Id */
+            id: number;
+            /** Note */
+            note: string;
+            /** Kind */
+            kind: string;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+            /** Pinned */
+            pinned: boolean;
+            /** Confidence */
+            confidence: number;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            } | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Deduplicated */
+            deduplicated?: boolean | null;
+            /** Archived Due To Cap */
+            archived_due_to_cap?: number[] | null;
+        };
+        /** MemoryPinRequest */
+        MemoryPinRequest: {
+            /** Pinned */
+            pinned: boolean;
+        };
+        /** MemoryRevertResponse */
+        MemoryRevertResponse: {
+            /** Reverted Event Id */
+            reverted_event_id: number;
+            restored?: components["schemas"]["MemoryNotePublic"] | null;
+            event: components["schemas"]["MemoryEventPublic"];
+        };
+        /** MemoryUpdateRequest */
+        MemoryUpdateRequest: {
+            /** Note */
+            note?: string | null;
+            /** Kind */
+            kind?: ("pattern" | "preference" | "goal") | null;
+            /** Confidence */
+            confidence?: number | null;
+            /** Pinned */
+            pinned?: boolean | null;
+            /** Status */
+            status?: ("active" | "archived") | null;
+        };
+        /** PatternsResponse */
+        PatternsResponse: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Days Count */
+            days_count: number;
+            /** Active Days */
+            active_days: number;
+            /** Metrics */
+            metrics: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /** Morning Vs Afternoon */
+            morning_vs_afternoon: {
+                [key: string]: unknown;
+            };
+            /** Focus Before Switch */
+            focus_before_switch: {
+                [key: string]: unknown;
+            };
+            /** Switch Rate */
+            switch_rate: {
+                [key: string]: unknown;
+            };
+            /** Best And Worst Hours By Category */
+            best_and_worst_hours_by_category: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        /** PlanAdherenceResponse */
+        PlanAdherenceResponse: {
+            /** Day */
+            day: string;
+            /** Has Plan */
+            has_plan: boolean;
+            /**
+             * Unit
+             * @default minutes
+             * @constant
+             */
+            unit: "minutes";
+            plan?: components["schemas"]["ApprovedPlanPublic"] | null;
+            /** Total Planned Minutes */
+            total_planned_minutes: number;
+            /** Total Matched Minutes */
+            total_matched_minutes: number;
+            /** Overall Completion Pct */
+            overall_completion_pct: number;
+            /** Blocks */
+            blocks?: components["schemas"]["BlockAdherencePublic"][];
+            /** Gap Categories */
+            gap_categories?: components["schemas"]["CategoryMinutesPublic"][];
+            /** Day Category Totals */
+            day_category_totals?: {
+                [key: string]: number;
+            };
+        };
+        /** PlanBlockPublic */
+        PlanBlockPublic: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Category */
+            category: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+        };
+        /** PlanDayResponse */
+        PlanDayResponse: {
+            proposal: components["schemas"]["ProposalPublic"];
+            /** Cited Memory */
+            cited_memory?: components["schemas"]["MemoryNotePublic"][];
+            /** Afternoon Block Cap Minutes */
+            afternoon_block_cap_minutes: number;
+            /** Patterns Range */
+            patterns_range: string;
+        };
+        /** PlansResponse */
+        PlansResponse: {
+            /** Day */
+            day: string;
+            plan?: components["schemas"]["ApprovedPlanPublic"] | null;
+            /** Plans */
+            plans?: components["schemas"]["ApprovedPlanPublic"][];
+        };
         /** ProposalDecisionResponse */
         ProposalDecisionResponse: {
             proposal: components["schemas"]["ProposalPublic"];
@@ -239,6 +718,70 @@ export interface components {
         ProposalsResponse: {
             /** Proposals */
             proposals: components["schemas"]["ProposalPublic"][];
+        };
+        /** ReflectionRunResult */
+        ReflectionRunResult: {
+            /** Run Id */
+            run_id?: number | null;
+            /** Day */
+            day: string;
+            /** Status */
+            status: string;
+            /**
+             * Already Ran
+             * @default false
+             */
+            already_ran: boolean;
+            /**
+             * Applied Count
+             * @default 0
+             */
+            applied_count: number;
+            /**
+             * Dropped Count
+             * @default 0
+             */
+            dropped_count: number;
+            /** Applied Changes */
+            applied_changes?: {
+                [key: string]: unknown;
+            }[];
+            /** Dropped Changes */
+            dropped_changes?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+        };
+        /** ReflectionRunSummaryPublic */
+        ReflectionRunSummaryPublic: {
+            /** Id */
+            id: number;
+            /** Day */
+            day: string;
+            /** Status */
+            status: string;
+            /** Applied Count */
+            applied_count: number;
+            /** Dropped Count */
+            dropped_count: number;
+            /** Dropped Reasons */
+            dropped_reasons?: string[];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** ReflectionRunsResponse */
+        ReflectionRunsResponse: {
+            /** Runs */
+            runs: components["schemas"]["ReflectionRunSummaryPublic"][];
         };
         /**
          * SessionPublic
@@ -286,6 +829,56 @@ export interface components {
             total_idle_minutes: number;
             /** Sessions */
             sessions: components["schemas"]["SessionPublic"][];
+        };
+        /** ThreadMessagePublic */
+        ThreadMessagePublic: {
+            /** Id */
+            id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Content */
+            content: string;
+            /** Tools */
+            tools?: components["schemas"]["ThreadToolSummary"][];
+            /** Memory Used */
+            memory_used?: {
+                [key: string]: unknown;
+            }[];
+            /** Proposals */
+            proposals?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** ThreadMessagesResponse */
+        ThreadMessagesResponse: {
+            /** Thread Id */
+            thread_id: string;
+            /** Messages */
+            messages: components["schemas"]["ThreadMessagePublic"][];
+        };
+        /** ThreadToolSummary */
+        ThreadToolSummary: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Args */
+            args?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Status
+             * @default done
+             */
+            status: string;
         };
         /** UsageBucket */
         UsageBucket: {
@@ -574,6 +1167,489 @@ export interface operations {
                             [key: string]: unknown;
                         };
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_chat_thread_messages_chat_threads__thread_id__messages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadMessagesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_plans_plans_get: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM-DD */
+                day?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlansResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_plan_adherence_plans_adherence_get: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM-DD */
+                day?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanAdherenceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_day_plan_plans_propose_post: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM-DD */
+                day?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanDayResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_patterns_patterns_get: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM-DD */
+                start?: string | null;
+                /** @description YYYY-MM-DD */
+                end?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatternsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_memory_list_memory_get: {
+        parameters: {
+            query?: {
+                status?: ("active" | "archived") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_memory_memory_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNotePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_memory_memory__memory_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNotePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_memory_memory__memory_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNotePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    toggle_pin_memory_memory__memory_id__pin_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MemoryPinRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNotePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_memory_memory__memory_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNotePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_memory_events_memory_events_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryEventsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revert_memory_memory_events__event_id__revert_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                event_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryRevertResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trigger_reflection_reflect_post: {
+        parameters: {
+            query?: {
+                /** @description YYYY-MM-DD */
+                day?: string | null;
+                force?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReflectionRunResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reflection_runs_reflect_runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReflectionRunsResponse"];
                 };
             };
             /** @description Validation Error */

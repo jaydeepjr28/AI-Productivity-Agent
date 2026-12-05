@@ -30,7 +30,7 @@ import {
   Skeleton,
 } from "@/components/ui";
 
-const CATEGORY_META: Record<string, { label: string; color: string }> = {
+export const CATEGORY_META: Record<string, { label: string; color: string }> = {
   deep_work: { label: "Deep Work", color: "#2563eb" },
   debugging: { label: "Debugging", color: "#7c3aed" },
   studying: { label: "Studying", color: "#0d9488" },
@@ -41,11 +41,11 @@ const CATEGORY_META: Record<string, { label: string; color: string }> = {
   idle: { label: "Idle", color: "#94a3b8" },
 };
 
-function getCategoryMeta(category: string) {
+export function getCategoryMeta(category: string) {
   return CATEGORY_META[category] ?? { label: category, color: "#64748b" };
 }
 
-function formatDuration(minutes: number): string {
+export function formatDuration(minutes: number): string {
   const total = Math.round(minutes);
   if (total <= 0) return "0m";
   const h = Math.floor(total / 60);
@@ -54,7 +54,7 @@ function formatDuration(minutes: number): string {
   return `${h}h ${m}m`;
 }
 
-function minutesFromMidnight(iso: string, sessionDay: string, isEnd = false): number {
+export function minutesFromMidnight(iso: string, sessionDay: string, isEnd = false): number {
   if (isEnd && iso.slice(0, 10) > sessionDay) {
     return 1440;
   }
@@ -62,7 +62,7 @@ function minutesFromMidnight(iso: string, sessionDay: string, isEnd = false): nu
   return hh * 60 + mm + (ss || 0) / 60;
 }
 
-function formatClock(iso: string, sessionDay: string, isEnd = false): string {
+export function formatClock(iso: string, sessionDay: string, isEnd = false): string {
   if (isEnd && iso.slice(0, 10) > sessionDay) {
     return "24:00";
   }

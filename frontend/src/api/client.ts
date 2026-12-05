@@ -12,6 +12,22 @@ export type ProposalPublic = components["schemas"]["ProposalPublic"];
 export type ProposalsResponse = components["schemas"]["ProposalsResponse"];
 export type ProposalDecisionResponse = components["schemas"]["ProposalDecisionResponse"];
 export type ChatRequest = components["schemas"]["ChatRequest"];
+export type ThreadMessagesResponse = components["schemas"]["ThreadMessagesResponse"];
+export type ThreadMessagePublic = components["schemas"]["ThreadMessagePublic"];
+export type PlansResponse = components["schemas"]["PlansResponse"];
+export type ApprovedPlanPublic = components["schemas"]["ApprovedPlanPublic"];
+export type PlanAdherenceResponse = components["schemas"]["PlanAdherenceResponse"];
+export type PatternsResponse = components["schemas"]["PatternsResponse"];
+export type MemoryNotePublic = components["schemas"]["MemoryNotePublic"];
+export type MemoryListResponse = components["schemas"]["MemoryListResponse"];
+export type MemoryEventPublic = components["schemas"]["MemoryEventPublic"];
+export type MemoryEventsResponse = components["schemas"]["MemoryEventsResponse"];
+export type MemoryRevertResponse = components["schemas"]["MemoryRevertResponse"];
+export type MemoryCreateRequest = components["schemas"]["MemoryCreateRequest"];
+export type MemoryUpdateRequest = components["schemas"]["MemoryUpdateRequest"];
+export type ReflectionRunResult = components["schemas"]["ReflectionRunResult"];
+export type ReflectionRunsResponse = components["schemas"]["ReflectionRunsResponse"];
+export type PlanDayResponse = components["schemas"]["PlanDayResponse"];
 export type ChatSSEEventDoc =
   operations["chat_chat_post"]["responses"]["200"]["content"]["text/event-stream"];
 
@@ -53,9 +69,13 @@ async function fetchJson<T>(path: string, params?: Record<string, string | undef
   return (await res.json()) as T;
 }
 
-async function postJson<T>(path: string, body?: unknown): Promise<T> {
+async function requestJson<T>(
+  method: "POST" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
+    method,
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -63,6 +83,10 @@ async function postJson<T>(path: string, body?: unknown): Promise<T> {
     throw new ApiError(res.status, await parseErrorDetail(res));
   }
   return (await res.json()) as T;
+}
+
+async function postJson<T>(path: string, body?: unknown): Promise<T> {
+  return requestJson<T>("POST", path, body);
 }
 
 export function toLocalDateStr(d: Date): string {
@@ -138,6 +162,148 @@ export function useProposalDecision() {
       postJson<ProposalDecisionResponse>(`/proposals/${id}/${decision}`),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: ["proposals"] });
+      void queryClient.invalidateQueries({ queryKey: ["plans"] });
+      void queryClient.invalidateQueries({ queryKey: ["plan-adherence"] });
+    },
+  });
+}
+
+export function useThreadMessages(threadId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["thread-messages", threadId],
+    queryFn: () => fetchJson<ThreadMessagesResponse>(`/chat/threads/${encodeURIComponent(threadId)}/messages`),
+    enabled: enabled && Boolean(threadId),
+    staleTime: 0,
+  });
+}
+
+export function usePlans(day: string, enabled = true) {
+  return useQuery({
+    queryKey: ["plans", day],
+    queryFn: () => fetchJson<PlansResponse>("/plans", { day }),
+    enabled,
+  });
+}
+
+export function usePlanAdherence(day: string, enabled = true) {
+  return useQuery({
+    queryKey: ["plan-adherence", day],
+    queryFn: () => fetchJson<PlanAdherenceResponse>("/plans/adherence", { day }),
+    enabled,
+  });
+}
+
+export function usePatterns(start?: string, end?: string, enabled = true) {
+  return useQuery({
+    queryKey: ["patterns", start, end],
+    queryFn: () => fetchJson<PatternsResponse>("/patterns", { start, end }),
+    enabled,
+  });
+}
+
+export function useMemoryNotes(status?: "active" | "archived") {
+  return useQuery({
+    queryKey: ["memory-notes", status ?? "all"],
+    queryFn: () => fetchJson<MemoryListResponse>("/memory", status ? { status } : undefined),
+  });
+}
+
+export function useMemoryEvents(limit = 50) {
+  return useQuery({
+    queryKey: ["memory-events", limit],
+    queryFn: () => fetchJson<MemoryEventsResponse>("/memory/events", { limit: String(limit) }),
+  });
+}
+
+function invalidateMemoryQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  void queryClient.invalidateQueries({ queryKey: ["memory-notes"] });
+  void queryClient.invalidateQueries({ queryKey: ["memory-events"] });
+}
+
+export function useCreateMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: MemoryCreateRequest) => postJson<MemoryNotePublic>("/memory", payload),
+    onSuccess: () => invalidateMemoryQueries(queryClient),
+  });
+}
+
+export function useUpdateMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: MemoryUpdateRequest }) =>
+      requestJson<MemoryNotePublic>("PATCH", `/memory/${id}`, payload),
+    onSuccess: () => invalidateMemoryQueries(queryClient),
+  });
+}
+
+export function usePinMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, pinned }: { id: number; pinned: boolean }) =>
+      postJson<MemoryNotePublic>(`/memory/${id}/pin`, { pinned }),
+    onSuccess: () => invalidateMemoryQueries(queryClient),
+  });
+}
+
+export function useArchiveMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => postJson<MemoryNotePublic>(`/memory/${id}/archive`),
+    onSuccess: () => invalidateMemoryQueries(queryClient),
+  });
+}
+
+export function useDeleteMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => requestJson<MemoryNotePublic>("DELETE", `/memory/${id}`),
+    onSuccess: () => invalidateMemoryQueries(queryClient),
+  });
+}
+
+export function useRevertMemoryEvent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (eventId: number) => postJson<MemoryRevertResponse>(`/memory/events/${eventId}/revert`),
+    onSuccess: () => invalidateMemoryQueries(queryClient),
+  });
+}
+
+export function useReflectionRuns(limit = 10) {
+  return useQuery({
+    queryKey: ["reflect-runs", limit],
+    queryFn: () => fetchJson<ReflectionRunsResponse>("/reflect/runs", { limit: String(limit) }),
+  });
+}
+
+export function useRunReflection() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ day, force = false }: { day?: string; force?: boolean }) => {
+      const sp = new URLSearchParams();
+      if (day) sp.set("day", day);
+      if (force) sp.set("force", "true");
+      const qs = sp.toString();
+      return postJson<ReflectionRunResult>(`/reflect${qs ? `?${qs}` : ""}`);
+    },
+    onSuccess: () => {
+      invalidateMemoryQueries(queryClient);
+      void queryClient.invalidateQueries({ queryKey: ["reflect-runs"] });
+    },
+  });
+}
+
+export function useGenerateDayPlan() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (day?: string) => {
+      const qs = day ? `?day=${encodeURIComponent(day)}` : "";
+      return postJson<PlanDayResponse>(`/plans/propose${qs}`);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["proposals"] });
+      void queryClient.invalidateQueries({ queryKey: ["plans"] });
     },
   });
 }

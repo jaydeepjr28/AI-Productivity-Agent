@@ -11,7 +11,7 @@ import pytest
 from sqlmodel import Session as DBSession
 from sqlmodel import select
 
-from backend import agent
+from backend import agent, reflect
 from backend.classify import (
     Category,
     SessionContext,
@@ -24,7 +24,16 @@ from backend.classify import (
     run_classifier_eval,
     split_labeled_examples,
 )
-from backend.db import ApprovedAppLimit, MemoryNote, Proposal, Settings, get_engine, get_settings, load_seed
+from backend.db import (
+    ApprovedAppLimit,
+    MemoryNote,
+    Proposal,
+    Settings,
+    get_engine,
+    get_settings,
+    load_seed,
+    load_synthetic_plans,
+)
 from backend.seed import build_labeled_examples, generate_synthetic_dataset, write_seed_file
 from backend.tests.eval_harness import (
     build_eval_questions,
@@ -897,3 +906,125 @@ def test_eval_agent_plan_constraints(tmp_path: Path) -> None:
     blocks = res["proposals"][0]["details"].get("blocks", [])
     ok, violations = verify_plan_constraints(blocks, goals, max_continuous_focus_minutes=50)
     assert ok, violations
+
+
+class _GateReflectionRunner:
+    def __init__(self, handler, seen: list):
+        self._handler = handler
+        self._seen = seen
+
+    def invoke(self, messages, config=None):
+        self._seen.append(messages)
+        return self._handler(messages)
+
+
+class _GateReflectionModel:
+    def __init__(self, handler):
+        self._handler = handler
+        self.seen_prompts: list = []
+
+    def with_structured_output(self, _schema):
+        return _GateReflectionRunner(self._handler, self.seen_prompts)
+
+
+def _assert_reflection_focus_drop_outcome(res: dict, engine, patterns: dict, dataset: dict) -> None:
+    assert res["status"] == "completed"
+    assert res["applied_count"] >= 1
+    with DBSession(engine) as db:
+        notes = db.exec(select(MemoryNote).where(MemoryNote.status == "active")).all()
+    assert notes, "reflection did not persist any active memory note"
+    morn_actual = float(patterns["morning_vs_afternoon"]["morning_focus_minutes"])
+    aft_actual = float(patterns["morning_vs_afternoon"]["afternoon_focus_minutes"])
+    assert morn_actual == pytest.approx(dataset["expected_summary"]["avg_morning_focus_minutes"], abs=0.5)
+    assert aft_actual == pytest.approx(dataset["expected_summary"]["avg_afternoon_focus_minutes"], abs=0.5)
+
+    matching = [
+        n
+        for n in notes
+        if n.evidence is not None
+        and n.source == "reflection"
+        and (
+            ("morning" in n.note.lower() and "afternoon" in n.note.lower())
+            or ("focus" in n.note.lower() and n.kind == "pattern")
+        )
+    ]
+    assert matching, f"expected focus-drop note, got: {[n.note for n in notes]}"
+    top = matching[0]
+    assert top.evidence is not None
+    ev_val = float(top.evidence["value"])
+    ev_metric = str(top.evidence["metric"])
+    actual_for_ev = float(patterns["metrics"][ev_metric]["value"])
+    assert ev_val == pytest.approx(actual_for_ev, rel=0.05, abs=1.0)
+
+
+def test_eval_reflection_focus_drop_pattern_gate(tmp_path: Path) -> None:
+    dataset, engine, _chroma, eval_settings = _setup_agent_eval_env(tmp_path)
+    # Start reflection from clean memory so it discovers the morning/afternoon pattern natively.
+    with DBSession(engine) as db:
+        for row in db.exec(select(MemoryNote)).all():
+            db.delete(row)
+        db.commit()
+    load_synthetic_plans(engine=engine, dataset=dataset)
+    days = sorted(dataset["expected_summary"]["daily_minutes_by_category"].keys())
+    patterns = reflect.compute_patterns(days[0], days[-1], engine=engine, settings=eval_settings)
+    morn = patterns["metrics"]["morning_focus_minutes"]["value"]
+    aft = patterns["metrics"]["afternoon_focus_minutes"]["value"]
+
+    gate_model = _GateReflectionModel(
+        lambda _msgs: reflect.ReflectionOutput(
+            summary="Identified reliable morning vs afternoon focus drop across 21 seeded days.",
+            changes=[
+                reflect.ReflectionChange(
+                    action="add",
+                    note=f"Morning focus averages {morn:.1f}m while afternoon focus drops to {aft:.1f}m; schedule shorter afternoon blocks.",
+                    kind="pattern",
+                    confidence=0.92,
+                    evidence=reflect.ReflectionEvidence(
+                        metric="morning_focus_minutes",
+                        comparison_metric="afternoon_focus_minutes",
+                        range=f"{days[0]}..{days[-1]}",
+                        value=morn,
+                        comparison_value=aft,
+                        sample_days=patterns["metrics"]["morning_focus_minutes"]["sample_days"],
+                    ),
+                    reason="21-day seeded focus drop gate",
+                )
+            ],
+        )
+    )
+    res = reflect.run_nightly_reflection(days[-1], engine=engine, settings=eval_settings, model=gate_model)
+    _assert_reflection_focus_drop_outcome(res, engine, patterns, dataset)
+    prompt_text = "\n".join(str(m.content) for m in gate_model.seen_prompts[0]).lower()
+    assert "visual studio code" not in prompt_text
+    assert "youtube.com" not in prompt_text
+    assert "langgraph state machine" not in prompt_text
+
+
+def test_eval_reflection_live(tmp_path: Path) -> None:
+    get_settings.cache_clear()
+    cfg = get_settings()
+    if not cfg.run_live_agent_evals:
+        pytest.skip("RUN_LIVE_AGENT_EVALS is false")
+    avail, reason = is_model_available(
+        cfg.agent_model,
+        allow_cloud_titles=True,
+        ollama_base_url=cfg.ollama_base_url,
+    )
+    if not avail:
+        pytest.skip(f"Live reflection model {cfg.agent_model} not available: {reason}")
+
+    dataset, engine, _chroma, live_settings = _setup_agent_eval_env(tmp_path)
+    with DBSession(engine) as db:
+        for row in db.exec(select(MemoryNote)).all():
+            db.delete(row)
+        db.commit()
+    load_synthetic_plans(engine=engine, dataset=dataset)
+    days = sorted(dataset["expected_summary"]["daily_minutes_by_category"].keys())
+    patterns = reflect.compute_patterns(days[0], days[-1], engine=engine, settings=live_settings)
+    res = reflect.run_nightly_reflection(
+        days[-1],
+        engine=engine,
+        settings=live_settings,
+        model_name=cfg.agent_model,
+    )
+    _assert_reflection_focus_drop_outcome(res, engine, patterns, dataset)

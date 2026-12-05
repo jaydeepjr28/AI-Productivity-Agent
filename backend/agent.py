@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import time
 from typing import Any, Iterator, Literal
 import uuid
@@ -16,6 +17,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 import numpy as np
@@ -38,10 +40,13 @@ from backend.db import (
     Proposal,
     Session,
     Settings,
+    add_memory_note,
+    format_memory_notes_block,
     get_engine,
     get_settings,
     init_db,
     is_excluded_event,
+    list_memory_notes,
 )
 
 AGENT_SYSTEM_PROMPT = """You are a local Windows productivity assistant.
@@ -50,7 +55,7 @@ Today's date (latest day with data): {today}. Available tracked data range: {ran
 Default range rules:
 - Single day ("today", "yesterday", or an explicit YYYY-MM-DD date): query start=end for that date (use {today} for today).
 - Full-history queries ("overall", "all time", "most used", or morning vs afternoon focus averages): query start="{range_start}", end="{range_end}".
-- Recent queries ("this week", "last 7 days", "lately"): query start="{recent_start}", end="{today}".
+- Recent queries ("this week", "last 7 days", "lately"): query start="{recent_start}", end="{today}". Use `get_goal_progress(start=..., end=...)` when summarizing goal attainment over a multi-day range or week.
 - Whenever the user's date range is ambiguous or omitted, explicitly state the exact YYYY-MM-DD to YYYY-MM-DD range you queried in your final answer.
 
 Rules:
@@ -519,21 +524,7 @@ def get_goals(*, engine: Engine | None = None, settings: Settings | None = None)
     }
 
 
-def get_goal_progress(day: str, *, engine: Engine | None = None, settings: Settings | None = None) -> dict[str, Any]:
-    """Return precomputed actual vs target minutes per goal for one day."""
-    date.fromisoformat(day)
-    cfg = settings or get_settings()
-    eng = engine or get_engine(cfg.db_path)
-    init_db(eng)
-
-    with DBSession(eng) as db:
-        goals = db.exec(select(Goal)).all()
-        rows = db.exec(select(Session).where(Session.day == day)).all()
-
-    by_cat: dict[str, float] = defaultdict(float)
-    for r in rows:
-        by_cat[r.category] += r.duration_minutes
-
+def _evaluate_day_goals(goals: list[Goal], by_cat: dict[str, float]) -> list[dict[str, Any]]:
     items = []
     for g in goals:
         actual = round(sum(by_cat.get(c, 0.0) for c in g.categories), 2)
@@ -552,7 +543,98 @@ def get_goal_progress(day: str, *, engine: Engine | None = None, settings: Setti
                 "description": g.description,
             }
         )
-    return {"day": day, "unit": "minutes", "goals": items}
+    return items
+
+
+def get_goal_progress(
+    day: str | None = None,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+    engine: Engine | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Return precomputed actual vs target minutes per goal for one day or a start..end date range."""
+    cfg = settings or get_settings()
+    eng = engine or get_engine(cfg.db_path)
+    init_db(eng)
+    excluded_apps = cfg.excluded_app_set()
+    excluded_domains = cfg.excluded_domain_set()
+
+    # Date-range mode when start and/or end differ (or when explicitly supplied as start..end).
+    if start is not None or end is not None:
+        start_str = start or day or end
+        end_str = end or start or day
+        assert start_str is not None and end_str is not None
+        start_d = date.fromisoformat(start_str)
+        end_d = date.fromisoformat(end_str)
+        if end_d < start_d:
+            raise ValueError("end date must be on or after start date")
+        if start_d == end_d and day is None:
+            day = start_d.isoformat()
+        else:
+            with DBSession(eng) as db:
+                goals = db.exec(select(Goal)).all()
+                rows = db.exec(
+                    select(Session).where(Session.day >= start_d.isoformat(), Session.day <= end_d.isoformat())
+                ).all()
+
+            by_day_cat: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+            for r in rows:
+                if not is_excluded_event(r.process_name, r.title, excluded_apps, excluded_domains):
+                    by_day_cat[r.day][r.category] += r.duration_minutes
+
+            daily: list[dict[str, Any]] = []
+            met_counts: dict[str, int] = defaultdict(int)
+            total_actual: dict[str, float] = defaultdict(float)
+            cur = start_d
+            while cur <= end_d:
+                d_str = cur.isoformat()
+                goal_rows = _evaluate_day_goals(goals, by_day_cat[d_str])
+                for item in goal_rows:
+                    if item["met"]:
+                        met_counts[item["id"]] += 1
+                    total_actual[item["id"]] += item["actual_minutes"]
+                daily.append({"day": d_str, "goals": goal_rows})
+                cur += timedelta(days=1)
+
+            n_days = len(daily)
+            summary = [
+                {
+                    "id": g.id,
+                    "name": g.name,
+                    "categories": g.categories,
+                    "operator": g.operator,
+                    "target_minutes": g.target_minutes,
+                    "days_met": met_counts[g.id],
+                    "days_total": n_days,
+                    "summary": f"met on {met_counts[g.id]} of {n_days} days",
+                    "total_actual_minutes": round(total_actual[g.id], 2),
+                    "avg_actual_minutes": round(total_actual[g.id] / n_days, 2) if n_days else 0.0,
+                }
+                for g in goals
+            ]
+            return {
+                "start": start_d.isoformat(),
+                "end": end_d.isoformat(),
+                "days_count": n_days,
+                "unit": "minutes",
+                "daily": daily,
+                "summary": summary,
+            }
+
+    target_day = day or date.today().isoformat()
+    date.fromisoformat(target_day)
+    with DBSession(eng) as db:
+        goals = db.exec(select(Goal)).all()
+        rows = db.exec(select(Session).where(Session.day == target_day)).all()
+
+    by_cat: dict[str, float] = defaultdict(float)
+    for r in rows:
+        if not is_excluded_event(r.process_name, r.title, excluded_apps, excluded_domains):
+            by_cat[r.category] += r.duration_minutes
+
+    return {"day": target_day, "unit": "minutes", "goals": _evaluate_day_goals(goals, by_cat)}
 
 
 def search_history(
@@ -642,42 +724,39 @@ def search_history(
 
 
 def get_memory(*, engine: Engine | None = None, settings: Settings | None = None) -> dict[str, Any]:
-    """Read saved long-term memory notes from SQLite."""
+    """Read active long-term memory notes from SQLite wrapped as passive delimited data."""
     cfg = settings or get_settings()
     eng = engine or get_engine(cfg.db_path)
-    init_db(eng)
-    with DBSession(eng) as db:
-        rows = db.exec(select(MemoryNote).order_by(MemoryNote.created_at.desc(), MemoryNote.id.desc())).all()
+    notes = list_memory_notes(status="active", engine=eng)
     return {
-        "notes": [
-            {
-                "id": r.id,
-                "note": r.note,
-                "created_at": r.created_at.isoformat(timespec="seconds"),
-            }
-            for r in rows
-        ]
+        "notes": notes,
+        "formatted_block": format_memory_notes_block(notes),
     }
 
 
-def save_memory(note: str, *, engine: Engine | None = None, settings: Settings | None = None) -> dict[str, Any]:
-    """Persist a new long-term memory note to SQLite."""
-    clean = note.strip()
-    if not clean:
-        raise ValueError("memory note cannot be empty")
+def save_memory(
+    note: str,
+    *,
+    kind: str = "preference",
+    source: str = "chat",
+    confidence: float = 0.8,
+    pinned: bool = False,
+    engine: Engine | None = None,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Validate and persist a new active memory note to SQLite (with dedupe, cap, and event log)."""
     cfg = settings or get_settings()
     eng = engine or get_engine(cfg.db_path)
-    init_db(eng)
-    row = MemoryNote(note=clean, created_at=datetime.now())
-    with DBSession(eng) as db:
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-    return {
-        "id": row.id,
-        "note": row.note,
-        "created_at": row.created_at.isoformat(timespec="seconds"),
-    }
+    return add_memory_note(
+        note,
+        kind=kind,
+        source=source,
+        confidence=confidence,
+        pinned=pinned,
+        actor=source,
+        max_active_notes=cfg.max_active_memory_notes,
+        engine=eng,
+    )
 
 
 def _get_data_date_bounds(engine: Engine, today_override: str | None = None) -> tuple[str, str, str, str]:
@@ -813,11 +892,24 @@ def build_langchain_tools(
         """Get the user's configured daily productivity goals and minute targets."""
         return json.dumps(get_goals(engine=engine, settings=cfg))
 
-    def tool_get_goal_progress(day: str = effective_today) -> str:
-        return json.dumps(get_goal_progress(day, engine=engine, settings=cfg))
+    def tool_get_goal_progress(
+        day: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> str:
+        return json.dumps(
+            get_goal_progress(
+                day=day or (None if (start or end) else effective_today),
+                start=start,
+                end=end,
+                engine=engine,
+                settings=cfg,
+            )
+        )
 
     tool_get_goal_progress.__doc__ = (
-        f"Get precomputed actual vs target minutes and met/not-met status for each goal on day (YYYY-MM-DD; defaults to '{effective_today}', the latest day with data)."
+        f"Get precomputed actual vs target minutes and met/not-met status for goals. "
+        f"Pass day='YYYY-MM-DD' (defaults to '{effective_today}') for one day, OR pass start and end (YYYY-MM-DD, e.g. '{recent_start}'..'{effective_today}' for this week) to get per-day breakdown and 'met on X of N days' summary."
     )
     lc_get_goal_progress = tool("get_goal_progress")(tool_get_goal_progress)
 
@@ -843,9 +935,12 @@ def build_langchain_tools(
         return json.dumps(get_memory(engine=engine, settings=cfg))
 
     @tool("save_memory")
-    def tool_save_memory(note: str) -> str:
-        """Save a concise memory note about the user's productivity patterns."""
-        return json.dumps(save_memory(note, engine=engine, settings=cfg))
+    def tool_save_memory(note: str, kind: Literal["pattern", "preference", "goal"] = "preference") -> str:
+        """Save a short, passive user productivity preference, pattern, or goal note (no URLs, file paths, or instructions)."""
+        try:
+            return json.dumps(save_memory(note, kind=kind, source="chat", engine=engine, settings=cfg))
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
 
     @tool("propose_action")
     def tool_propose_action(kind: str, details: dict[str, Any]) -> str:
@@ -939,16 +1034,24 @@ def _summarize_tool_result(tool_name: str, raw_content: str) -> tuple[str, dict[
     elif tool_name == "get_goals" and isinstance(data, dict):
         summary = f"get_goals: {len(data.get('goals', []))} goals loaded"
     elif tool_name == "get_goal_progress" and isinstance(data, dict):
-        goals = data.get("goals", [])
-        met_count = sum(1 for g in goals if g.get("met"))
-        summary = f"get_goal_progress ({data.get('day')}): {met_count}/{len(goals)} goals met"
+        if "summary" in data:
+            summary = f"get_goal_progress ({data.get('start')}..{data.get('end')}): {data.get('days_count')} days summarized"
+        else:
+            goals = data.get("goals", [])
+            met_count = sum(1 for g in goals if g.get("met"))
+            summary = f"get_goal_progress ({data.get('day')}): {met_count}/{len(goals)} goals met"
     elif tool_name == "search_history" and isinstance(data, dict):
         matches = data.get("matches", [])
         summary = f"search_history: {len(matches)} matching sessions"
     elif tool_name == "get_memory" and isinstance(data, dict):
         summary = f"get_memory: {len(data.get('notes', []))} memory notes"
     elif tool_name == "save_memory" and isinstance(data, dict):
-        summary = f"save_memory: saved note #{data.get('id')}"
+        if "error" in data:
+            summary = f"save_memory error: {data['error']}"
+        elif data.get("deduplicated"):
+            summary = f"save_memory: matched existing note #{data.get('id')}"
+        else:
+            summary = f"save_memory: saved note #{data.get('id')}"
     elif tool_name == "propose_action" and isinstance(data, dict):
         if "error" in data:
             summary = f"propose_action error: {data['error']}"
@@ -1134,6 +1237,86 @@ def stream_agent_events(
             "event": "error",
             "data": {"message": str(exc), "type": type(exc).__name__, "thread_id": tid},
         }
+
+
+def create_sqlite_checkpointer(checkpoint_db_path: str | Path) -> tuple[SqliteSaver, sqlite3.Connection]:
+    """Create and initialize a thread-safe persistent LangGraph SqliteSaver."""
+    path_str = str(checkpoint_db_path)
+    if path_str != ":memory:":
+        Path(path_str).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path_str, check_same_thread=False)
+    saver = SqliteSaver(conn)
+    saver.setup()
+    return saver, conn
+
+
+def get_thread_history(graph: Any, thread_id: str) -> list[dict[str, Any]]:
+    """Reconstruct user & assistant messages with tool summaries from persisted LangGraph state."""
+    state = graph.get_state({"configurable": {"thread_id": thread_id}})
+    raw_messages = state.values.get("messages", []) if state and state.values else []
+    turns: list[dict[str, Any]] = []
+    current_asst: dict[str, Any] | None = None
+    turn_idx = 0
+
+    for msg in raw_messages:
+        if isinstance(msg, HumanMessage):
+            turn_idx += 1
+            turns.append(
+                {
+                    "id": f"hist-u-{turn_idx}",
+                    "role": "user",
+                    "content": _extract_text_content(msg.content),
+                    "tools": [],
+                    "memory_used": [],
+                    "proposals": [],
+                }
+            )
+            current_asst = None
+        elif isinstance(msg, AIMessage):
+            if current_asst is None:
+                turn_idx += 1
+                current_asst = {
+                    "id": f"hist-a-{turn_idx}",
+                    "role": "assistant",
+                    "content": "",
+                    "tools": [],
+                    "memory_used": [],
+                    "proposals": [],
+                }
+                turns.append(current_asst)
+            if msg.tool_calls:
+                for tc in msg.tool_calls:
+                    current_asst["tools"].append(
+                        {
+                            "id": tc.get("id") or f"{tc['name']}-{len(current_asst['tools'])}",
+                            "name": tc["name"],
+                            "args": tc.get("args", {}),
+                            "summary": "",
+                            "status": "done",
+                        }
+                    )
+            else:
+                current_asst["content"] = _extract_text_content(msg.content)
+        elif isinstance(msg, ToolMessage) and current_asst is not None:
+            raw = msg.content if isinstance(msg.content, str) else json.dumps(msg.content)
+            summary, parsed = _summarize_tool_result(msg.name or "tool", raw)
+            matched = False
+            for tc in current_asst["tools"]:
+                if not matched and tc["id"] == msg.tool_call_id:
+                    tc["summary"] = summary
+                    matched = True
+                    break
+            if not matched:
+                for tc in current_asst["tools"]:
+                    if tc["name"] == (msg.name or "tool") and not tc["summary"]:
+                        tc["summary"] = summary
+                        break
+            if msg.name == "get_memory" and parsed is not None:
+                current_asst["memory_used"] = parsed.get("notes", [])
+            elif msg.name == "propose_action" and parsed is not None and "proposal_id" in parsed:
+                current_asst["proposals"].append(parsed)
+
+    return turns
 
 
 def run_agent_turn(message: str, **kwargs: Any) -> dict[str, Any]:
