@@ -7,8 +7,11 @@ __pycache__/
 
 # Environment & local runtime data
 .env
+.ingest_token
 data/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite*
 
 # Frontend

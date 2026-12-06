@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 import json
 import os
@@ -43,6 +44,7 @@ BROWSER_PROCESSES = set(BROWSER_NAMES.keys())
 
 APP_DISPLAY_NAMES: dict[str, str] = {
     "antigravity.exe": "Antigravity",
+    "antigravity ide.exe": "Antigravity",
     "claude.exe": "Claude",
     "code.exe": "VS Code",
     "pycharm64.exe": "PyCharm",
@@ -65,6 +67,16 @@ SITE_MATCHERS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("stackoverflow.com", "stack overflow"), "stackoverflow.com"),
     (("reddit.com", "reddit", "r/"), "reddit.com"),
     (("news.ycombinator.com", "hacker news"), "news.ycombinator.com"),
+    (("x.com", "twitter.com", "/ x", "- twitter"), "x.com"),
+    (("instagram.com", "instagram"), "instagram.com"),
+    (("facebook.com", "facebook"), "facebook.com"),
+    (("tiktok.com", "tiktok"), "tiktok.com"),
+    (("nytimes.com", "new york times"), "nytimes.com"),
+    (("bbc.com", "bbc news"), "bbc.com"),
+    (("theverge.com", "the verge"), "theverge.com"),
+    (("arstechnica.com", "ars technica"), "arstechnica.com"),
+    (("amazon.com", "amazon shopping"), "amazon.com"),
+    (("ebay.com", "ebay"), "ebay.com"),
     (("claude.ai", "anthropic"), "claude.ai"),
     (("chatgpt.com", "chatgpt", "openai"), "chatgpt.com"),
     (("calendar.google.com", "google calendar"), "calendar.google.com"),
@@ -85,6 +97,7 @@ DOMAIN_RE = re.compile(r"\b([a-z0-9-]+\.(?:com|org|dev|io|ai|edu|net|app|tv))\b"
 PROCESS_CATEGORY_MAP: dict[str, str] = {
     "code.exe": "deep_work",
     "antigravity.exe": "deep_work",
+    "antigravity ide.exe": "deep_work",
     "pycharm64.exe": "deep_work",
     "windowsterminal.exe": "deep_work",
     "claude.exe": "studying",
@@ -104,16 +117,129 @@ PROCESS_CATEGORY_MAP: dict[str, str] = {
     "lockapp.exe": "idle",
 }
 
+# A-priori mixed/multi-purpose app types sent to the LLM (single-purpose apps use rules directly).
+IDE_AND_EDITOR_PROCESSES: set[str] = {
+    "code.exe",
+    "antigravity.exe",
+    "antigravity ide.exe",
+    "pycharm64.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "devenv.exe",
+    "idea64.exe",
+    "sublime_text.exe",
+}
+TERMINAL_PROCESSES: set[str] = {
+    "windowsterminal.exe",
+    "wt.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "mintty.exe",
+}
+NOTE_TAKING_PROCESSES: set[str] = {
+    "obsidian.exe",
+    "notion.exe",
+    "onenote.exe",
+    "logseq.exe",
+}
+MIXED_CHAT_PROCESSES: set[str] = {
+    "slack.exe",
+    "discord.exe",
+}
+MIXED_NON_BROWSER_PROCESSES: set[str] = (
+    IDE_AND_EDITOR_PROCESSES
+    | TERMINAL_PROCESSES
+    | NOTE_TAKING_PROCESSES
+    | MIXED_CHAT_PROCESSES
+)
+MIXED_USE_PROCESSES: set[str] = MIXED_NON_BROWSER_PROCESSES | BROWSER_PROCESSES
+
+# A-priori clear-cut browser domains routed to rules directly.
+# Ambiguous domains (youtube.com, github.com, stackoverflow.com, docs/AI sites, localhost, and unknown domains)
+# stay routed to the LLM.
+CLEAR_CUT_BROWSER_DOMAIN_CATEGORIES: dict[str, str] = {
+    # Webmail & calendars
+    "mail.google.com": "communication",
+    "outlook.live.com": "communication",
+    "outlook.office.com": "communication",
+    "mail.yahoo.com": "communication",
+    "mail.proton.me": "communication",
+    "calendar.google.com": "admin",
+    # Social media
+    "reddit.com": "entertainment",
+    "x.com": "entertainment",
+    "twitter.com": "entertainment",
+    "instagram.com": "entertainment",
+    "facebook.com": "entertainment",
+    "tiktok.com": "entertainment",
+    "threads.net": "entertainment",
+    # News & tech aggregators
+    "news.ycombinator.com": "entertainment",
+    "lobste.rs": "entertainment",
+    "bbc.com": "entertainment",
+    "nytimes.com": "entertainment",
+    "reuters.com": "entertainment",
+    "cnn.com": "entertainment",
+    "theverge.com": "entertainment",
+    "arstechnica.com": "entertainment",
+    # Pure streaming media
+    "netflix.com": "entertainment",
+    "twitch.tv": "entertainment",
+    "disneyplus.com": "entertainment",
+    "hulu.com": "entertainment",
+    "primevideo.com": "entertainment",
+    "open.spotify.com": "entertainment",
+    # Shopping
+    "amazon.com": "admin",
+    "ebay.com": "admin",
+    "walmart.com": "admin",
+    "target.com": "admin",
+    "bestbuy.com": "admin",
+    "etsy.com": "admin",
+    "flipkart.com": "admin",
+}
+
+
+def _lookup_domain_category(domain: str | None, mapping: dict[str, str]) -> str | None:
+    clean = (domain or "").strip().lower().removeprefix("www.")
+    if not clean:
+        return None
+    if clean in mapping:
+        return mapping[clean]
+    parts = clean.split(".")
+    for idx in range(1, len(parts) - 1):
+        parent = ".".join(parts[idx:])
+        if parent in mapping:
+            return mapping[parent]
+    return None
+
+
+def is_ambiguous_app(
+    process_name: str,
+    app_label: str | None = None,
+    *,
+    window_title: str = "",
+) -> bool:
+    """Return True if process/app/domain belongs to an ambiguous type requiring LLM context."""
+    proc = (process_name or "").strip().lower()
+    lbl = (app_label or "").strip().lower()
+    is_browser = proc in BROWSER_PROCESSES or any(
+        lbl == b.lower() or lbl.startswith(f"{b.lower()} (") for b in BROWSER_NAMES.values()
+    )
+    if is_browser:
+        domain = extract_domain(app_label or "", window_title)
+        return _lookup_domain_category(domain, CLEAR_CUT_BROWSER_DOMAIN_CATEGORIES) is None
+    return proc in MIXED_NON_BROWSER_PROCESSES
+
+
 DOMAIN_CATEGORY_MAP: dict[str, str] = {
+    **CLEAR_CUT_BROWSER_DOMAIN_CATEGORIES,
     "github.com": "deep_work",
     "stackoverflow.com": "deep_work",
     "youtube.com": "entertainment",
-    "reddit.com": "entertainment",
-    "news.ycombinator.com": "entertainment",
-    "netflix.com": "entertainment",
-    "twitch.tv": "entertainment",
-    "mail.google.com": "communication",
-    "calendar.google.com": "admin",
     "sqlmodel.tiangolo.com": "studying",
     "fastapi.tiangolo.com": "studying",
     "langchain.com": "studying",
@@ -242,12 +368,15 @@ def extract_domain(app_label: str = "", window_title: str = "") -> str | None:
     return match.group(1) if match else None
 
 
-def extract_app_label(process_name: str, window_title: str) -> str:
-    """Return a privacy-safe app or browser site label (never raw title text)."""
+def extract_app_label(process_name: str, window_title: str, domain: str | None = None) -> str:
+    """Return a privacy-safe app or browser site label (prefer reported domain, else title-based)."""
     proc = process_name.strip().lower()
     if proc in BROWSER_NAMES:
         browser = BROWSER_NAMES[proc]
-        site = extract_domain(window_title=window_title)
+        if domain is not None:
+            site = domain.strip().lower() or None
+        else:
+            site = extract_domain(window_title=window_title)
         return f"{browser} ({site})" if site else browser
     if proc in APP_DISPLAY_NAMES:
         return APP_DISPLAY_NAMES[proc]
@@ -281,8 +410,9 @@ def classify_by_rules(
         if proc in norm_overrides:
             return norm_overrides[proc], 0.95
 
-    if domain and domain in DOMAIN_CATEGORY_MAP:
-        return DOMAIN_CATEGORY_MAP[domain], 0.7
+    domain_cat = _lookup_domain_category(domain, DOMAIN_CATEGORY_MAP)
+    if domain_cat:
+        return domain_cat, 0.7
 
     if proc in PROCESS_CATEGORY_MAP:
         cat = PROCESS_CATEGORY_MAP[proc]
@@ -337,8 +467,25 @@ Dev examples:
 Return category, confidence (0.0 to 1.0), a short one-line reason, and topic_label (a generalized 2-5 word topic like "Backend API development", "LangGraph state machine", or "FastMCP server tools"; NEVER repeat raw window titles, file names, file extensions, paths, URLs, domains, or usernames in topic_label)."""
 
 
-def _build_classifier_messages(ctx: SessionContext) -> list:
+CLASSIFIER_NUM_CTX = 2048
+CLASSIFIER_MAX_TITLE_CHARS = 1200
+
+
+def truncate_title_for_ctx(window_title: str, max_chars: int = CLASSIFIER_MAX_TITLE_CHARS) -> str:
+    """Trim only untrusted window_title text when needed so system instructions stay intact."""
+    text = window_title or ""
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 3:
+        return text[:max_chars]
+    return text[: max_chars - 3] + "..."
+
+
+def _build_classifier_messages(ctx: SessionContext, *, max_title_chars: int = CLASSIFIER_MAX_TITLE_CHARS) -> list:
     label = ctx.app_label or extract_app_label(ctx.process_name, ctx.window_title)
+    safe_title = truncate_title_for_ctx(ctx.window_title, max_chars=max_title_chars)
     user_text = (
         "<session_context>\n"
         f"process_name: {ctx.process_name}\n"
@@ -348,7 +495,7 @@ def _build_classifier_messages(ctx: SessionContext) -> list:
         f"previous_app: {ctx.prev_app or 'none'}\n"
         f"next_app: {ctx.next_app or 'none'}\n"
         f"<app_label>{label}</app_label>\n"
-        f"<untrusted_window_title>{ctx.window_title}</untrusted_window_title>\n"
+        f"<untrusted_window_title>{safe_title}</untrusted_window_title>\n"
         "</session_context>"
     )
     return [SystemMessage(content=_CLASSIFIER_SYSTEM_PROMPT), HumanMessage(content=user_text)]
@@ -361,6 +508,28 @@ def _get_classifier_defaults() -> tuple[str, bool, str]:
     return cfg.classifier_model, cfg.allow_cloud_titles, cfg.ollama_base_url
 
 
+def classifier_model_slug(model_name: str) -> str:
+    """Convert a model identifier like 'ollama:qwen3:8b' into a safe filename slug."""
+    raw = model_name.strip().lower()
+    if ":" in raw and raw.split(":", 1)[0] in ("ollama", "google_genai", "google-genai", "openai", "anthropic"):
+        raw = raw.split(":", 1)[1]
+    cleaned = "".join(ch if ch.isalnum() else "_" for ch in raw)
+    slug = "_".join(part for part in cleaned.split("_") if part)
+    return slug or "model"
+
+
+def _ollama_tag_matches(pulled_name: str, target_tag: str) -> bool:
+    pulled = pulled_name.strip().lower()
+    tag = target_tag.strip().lower()
+    if pulled == tag:
+        return True
+    if ":" not in tag:
+        return pulled == f"{tag}:latest"
+    if tag.endswith(":latest") and pulled == tag.split(":", 1)[0]:
+        return True
+    return False
+
+
 def build_classifier_model(
     target_model: str,
     ollama_base_url: str | None = None,
@@ -369,6 +538,11 @@ def build_classifier_model(
     kwargs: dict[str, Any] = {}
     if not is_cloud_model(target_model):
         kwargs["temperature"] = 0
+        if target_model.strip().lower().startswith("ollama:"):
+            kwargs["reasoning"] = False
+            kwargs["keep_alive"] = "10m"
+            kwargs["num_ctx"] = CLASSIFIER_NUM_CTX
+            kwargs["client_kwargs"] = {"timeout": 60.0}
         if ollama_base_url:
             kwargs["base_url"] = ollama_base_url
     else:
@@ -476,13 +650,27 @@ def classify_sessions_in_db(
     refresh_index: bool = True,
     chroma_client: Any | None = None,
     chroma_path: str | Path | None = None,
-) -> dict[str, int]:
+    only_unlabeled_or_low_confidence: bool = False,
+    rules_first: bool = False,
+    show_progress: bool = False,
+    commit_every: int = 0,
+) -> dict[str, Any]:
     """Classify Session rows in SQLite, marking low-confidence sessions for review."""
+    from sqlalchemy import func
     from sqlmodel import Session as DBSession
     from sqlmodel import select
 
-    from backend.db import Session, get_engine, get_overrides_map, get_settings, is_excluded_event
+    from backend.db import (
+        RawEvent,
+        Session,
+        get_engine,
+        get_overrides_map,
+        get_settings,
+        is_excluded_event,
+        sync_live_sessions,
+    )
 
+    started_at = time.monotonic()
     cfg = get_settings()
     eng = engine or get_engine()
     threshold = cfg.low_confidence_threshold if low_confidence_threshold is None else low_confidence_threshold
@@ -493,7 +681,26 @@ def classify_sessions_in_db(
 
     check_cloud_titles_allowed(target_model, cloud_allowed)
 
-    stats = {"classified": 0, "low_confidence": 0, "skipped_excluded": 0, "cache_hits": 0}
+    with DBSession(eng) as db:
+        raw_max = db.exec(select(func.max(RawEvent.ts))).one()
+        sess_max = db.exec(select(func.max(Session.end))).one()
+    if raw_max is not None and (sess_max is None or raw_max > sess_max):
+        sync_live_sessions(eng, settings=cfg)
+
+    active_cache: dict[tuple[str, str, int], ClassificationResult] = cache if cache is not None else {}
+    stats: dict[str, Any] = {
+        "classified": 0,
+        "routed_rules": 0,
+        "routed_llm": 0,
+        "low_confidence": 0,
+        "changed_category": 0,
+        "remaining_needs_review": 0,
+        "skipped_excluded": 0,
+        "skipped_user": 0,
+        "skipped_classified": 0,
+        "cache_hits": 0,
+        "elapsed_seconds": 0.0,
+    }
     with DBSession(eng) as db:
         overrides = get_overrides_map(db)
         stmt = select(Session).order_by(Session.start.asc())
@@ -507,14 +714,29 @@ def classify_sessions_in_db(
             else:
                 visible_rows.append(row)
 
+        pending_indices: list[int] = []
         for idx, row in enumerate(visible_rows):
+            if row.category_source == "user":
+                stats["skipped_user"] += 1
+                continue
             if row.category == "idle":
                 row.confidence = 1.0
                 row.needs_review = False
                 row.classification_reason = row.classification_reason or "idle or lock session"
                 row.topic_label = row.topic_label or "Idle time"
+                row.category_source = "rules"
                 continue
+            if only_unlabeled_or_low_confidence:
+                unlabeled = not (row.topic_label or "").strip() or (row.classification_reason or "") in ("", "rules baseline")
+                low_conf = bool(row.needs_review) or float(row.confidence or 0.0) < threshold
+                if not (unlabeled or low_conf):
+                    stats["skipped_classified"] += 1
+                    continue
+            pending_indices.append(idx)
 
+        total_pending = len(pending_indices)
+        for pos, idx in enumerate(pending_indices, start=1):
+            row = visible_rows[idx]
             prev_app = (
                 visible_rows[idx - 1].app_label or visible_rows[idx - 1].process_name
                 if idx > 0 and visible_rows[idx - 1].day == row.day
@@ -525,10 +747,36 @@ def classify_sessions_in_db(
                 if idx + 1 < len(visible_rows) and visible_rows[idx + 1].day == row.day
                 else None
             )
+            app_lbl = row.app_label or extract_app_label(row.process_name, row.title)
+            old_category = row.category
+            is_ambiguous = is_ambiguous_app(row.process_name, app_lbl, window_title=row.title)
+            if rules_first and not is_ambiguous:
+                rules_cat, rules_conf = classify_by_rules(
+                    row.process_name,
+                    is_idle=False,
+                    overrides=overrides,
+                    app_label=app_lbl,
+                    window_title=row.title,
+                )
+                row.category = rules_cat
+                row.confidence = rules_conf
+                row.classification_reason = "rules unambiguous"
+                if rules_cat != old_category or not (row.topic_label or "").strip():
+                    row.topic_label = derive_safe_fallback_topic(rules_cat)
+                row.needs_review = False
+                row.category_source = "rules"
+                stats["classified"] += 1
+                stats["routed_rules"] += 1
+                if rules_cat != old_category:
+                    stats["changed_category"] += 1
+                if commit_every > 0 and pos % commit_every == 0:
+                    db.commit()
+                continue
+
             ctx = SessionContext(
                 process_name=row.process_name,
                 window_title=row.title,
-                app_label=row.app_label or extract_app_label(row.process_name, row.title),
+                app_label=app_lbl,
                 hour_of_day=row.start.hour,
                 weekday=row.start.strftime("%A"),
                 duration_minutes=row.duration_minutes,
@@ -542,19 +790,37 @@ def classify_sessions_in_db(
                 model=model,
                 model_name=target_model,
                 allow_cloud_titles=cloud_allowed,
-                cache=cache,
+                cache=active_cache,
             )
             row.category = res.category
             row.confidence = res.confidence
             row.classification_reason = res.reason
             row.topic_label = res.topic_label
             row.needs_review = res.confidence < threshold
+            row.category_source = (
+                "rules"
+                if (res.source in ("rules", "fallback") or res.reason.startswith("fallback to rules:"))
+                else "llm"
+            )
             stats["classified"] += 1
+            stats["routed_llm"] += 1
+            if res.category != old_category:
+                stats["changed_category"] += 1
             if row.needs_review:
                 stats["low_confidence"] += 1
             if res.source == "cache":
                 stats["cache_hits"] += 1
+            if show_progress and (pos == 1 or pos == total_pending or pos % 10 == 0 or res.source != "cache"):
+                elapsed = time.monotonic() - started_at
+                print(
+                    f"[{pos}/{total_pending}] session#{row.id} {app_lbl} -> {res.category} "
+                    f"(conf={res.confidence:.2f}, src={res.source}, {elapsed:.1f}s)",
+                    flush=True,
+                )
+            if commit_every > 0 and pos % commit_every == 0:
+                db.commit()
 
+        stats["remaining_needs_review"] = sum(1 for r in visible_rows if r.needs_review)
         db.commit()
 
     if refresh_index:
@@ -563,11 +829,12 @@ def classify_sessions_in_db(
             db_str = str(eng.url.database or "")
             if db_str not in ("", ":memory:"):
                 db_file = Path(db_str)
-                target_chroma = (
-                    cfg.chroma_path
-                    if db_file.resolve() == Path(cfg.db_path).resolve()
-                    else str(db_file.parent / "chroma")
-                )
+                if db_file.resolve() == Path(cfg.db_path).resolve():
+                    target_chroma = cfg.effective_chroma_path()
+                elif db_file.name.lower() == "live.db":
+                    target_chroma = str(db_file.parent / "chroma_live")
+                else:
+                    target_chroma = str(db_file.parent / "chroma")
         if target_chroma is not None or chroma_client is not None:
             from backend.agent import refresh_session_index
 
@@ -579,6 +846,10 @@ def classify_sessions_in_db(
                 allow_cloud_titles=cloud_allowed,
             )
 
+    stats["elapsed_seconds"] = round(time.monotonic() - started_at, 2)
+    stats["skipped_model_share"] = (
+        round(stats["routed_rules"] / stats["classified"], 4) if stats["classified"] > 0 else 0.0
+    )
     return stats
 
 
@@ -617,6 +888,22 @@ def find_same_domain_ambiguous_domains(examples: list[dict]) -> set[str]:
         if dom:
             cats_by_domain.setdefault(dom, set()).add(ex["true_category"])
     return {dom for dom, cats in cats_by_domain.items() if len(cats) > 1}
+
+
+def get_ambiguous_sources() -> tuple[set[str], set[str]]:
+    """Return (ambiguous_domains, mixed_non_browser_processes) derived from labeled examples."""
+    from dataclasses import asdict
+
+    examples = [asdict(ex) for ex in build_labeled_examples()]
+    ambig_domains = find_same_domain_ambiguous_domains(examples)
+    cats_by_proc: dict[str, set[str]] = {}
+    for ex in examples:
+        proc = str(ex["process_name"]).strip().lower()
+        cat = str(ex["true_category"]).strip()
+        if proc not in BROWSER_PROCESSES and cat != "idle":
+            cats_by_proc.setdefault(proc, set()).add(cat)
+    ambig_procs = {proc for proc, cats in cats_by_proc.items() if len(cats) > 1}
+    return ambig_domains, ambig_procs
 
 
 def evaluate_classifier_split(
@@ -754,11 +1041,64 @@ def is_model_available(
         models = [m.get("name", "") for m in resp.json().get("models", [])]
         if not models:
             return False, "Ollama running with no pulled models"
-        if not any(m == tag or m.startswith(f"{tag}:") or tag.startswith(f"{m.split(':')[0]}") for m in models):
+        if not any(_ollama_tag_matches(m, tag) for m in models):
             return False, f"Ollama model '{tag}' not pulled (available: {models})"
         return True, f"Ollama model '{tag}' available"
     except Exception as exc:
         return False, f"Ollama unreachable at {base_url} ({type(exc).__name__})"
+
+
+DEFAULT_EVAL_RESULTS_DIR = Path("data/eval_results")
+
+
+def sanitize_classifier_metrics(metrics: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Strip raw window titles from stored/returned classifier metrics while keeping error metadata."""
+    if not metrics:
+        return None
+    out = {k: v for k, v in metrics.items() if k != "predictions"}
+    raw_errors = metrics.get("errors") or []
+    out["errors"] = [
+        {
+            "id": str(err.get("id", "")),
+            "app_label": str(err.get("app_label", "")),
+            "expected": str(err.get("expected", "")),
+            "predicted": str(err.get("predicted", "")),
+        }
+        for err in raw_errors
+    ]
+    return out
+
+
+def sanitize_classifier_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Strip any raw title fields from a classifier evaluation report."""
+    cleaned = dict(report)
+    if isinstance(cleaned.get("dev"), dict):
+        cleaned["dev"] = {
+            "rules": sanitize_classifier_metrics(cleaned["dev"].get("rules")),
+            "llm": sanitize_classifier_metrics(cleaned["dev"].get("llm")),
+        }
+    if isinstance(cleaned.get("held_out"), dict):
+        held = dict(cleaned["held_out"])
+        held["rules"] = sanitize_classifier_metrics(held.get("rules"))
+        held["llm"] = sanitize_classifier_metrics(held.get("llm"))
+        if isinstance(held.get("fixed_by_llm"), list):
+            held["fixed_by_llm"] = [
+                {
+                    "id": str(f.get("id", "")),
+                    "app_label": str(f.get("app_label", "")),
+                    "expected": str(f.get("expected", "")),
+                    "rules_predicted": str(f.get("rules_predicted", "")),
+                    "llm_predicted": str(f.get("llm_predicted", "")),
+                    "confidence": float(f.get("confidence", 0.0)),
+                }
+                for f in held["fixed_by_llm"]
+            ]
+        cleaned["held_out"] = held
+    if isinstance(cleaned.get("rules"), dict):
+        cleaned["rules"] = sanitize_classifier_metrics(cleaned.get("rules"))
+    if isinstance(cleaned.get("llm"), dict):
+        cleaned["llm"] = sanitize_classifier_metrics(cleaned.get("llm"))
+    return cleaned
 
 
 def run_classifier_eval(
@@ -767,7 +1107,7 @@ def run_classifier_eval(
     model_name: str | None = None,
     allow_cloud_titles: bool | None = None,
     include_dev: bool = True,
-    output_path: Path | None = Path("data/classifier_eval.json"),
+    output_path: Path | None = DEFAULT_EVAL_RESULTS_DIR / "classifier.json",
 ) -> dict[str, Any]:
     """Run baseline rules vs LLM classifier on dev and held-out splits and persist report."""
     from dataclasses import asdict
@@ -795,7 +1135,7 @@ def run_classifier_eval(
         avail, avail_reason = True, "injected model"
         shared_model = model
     else:
-        avail, avail_reason = is_model_available(target_model, cloud_allowed)
+        avail, avail_reason = is_model_available(target_model, cloud_allowed, ollama_base_url=default_ollama_url)
         shared_model = build_classifier_model(target_model, default_ollama_url) if avail else None
 
     llm_dev = None
@@ -860,33 +1200,180 @@ def run_classifier_eval(
                     }
                 )
 
-    report: dict[str, Any] = {
-        "model": target_model,
-        "llm_available": avail,
-        "llm_status": avail_reason,
-        "split": {"total": len(all_examples), "dev": len(dev_set), "held_out": len(held_out_set)},
-        "same_domain_ambiguous_domains": sorted(ambiguous_domains),
-        "dev": (
-            {
-                "rules": {k: v for k, v in rules_dev.items() if k != "predictions"},
-                "llm": {k: v for k, v in llm_dev.items() if k != "predictions"} if llm_dev else None,
-            }
-            if rules_dev
-            else None
-        ),
-        "held_out": {
-            "rules": {k: v for k, v in rules_held.items() if k != "predictions"},
-            "llm": {k: v for k, v in llm_held.items() if k != "predictions"} if llm_held else None,
-            "accuracy_delta": (
-                round(llm_held["accuracy"] - rules_held["accuracy"], 4) if llm_held else None
+    report: dict[str, Any] = sanitize_classifier_report(
+        {
+            "mode": "mocked" if model is not None else "live",
+            "model": target_model,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "llm_available": avail,
+            "llm_status": avail_reason,
+            "split": {"total": len(all_examples), "dev": len(dev_set), "held_out": len(held_out_set)},
+            "same_domain_ambiguous_domains": sorted(ambiguous_domains),
+            "dev": (
+                {
+                    "rules": {k: v for k, v in rules_dev.items() if k != "predictions"},
+                    "llm": {k: v for k, v in llm_dev.items() if k != "predictions"} if llm_dev else None,
+                }
+                if rules_dev
+                else None
             ),
-            "fixed_by_llm": fixed_examples,
-        },
-    }
+            "held_out": {
+                "rules": {k: v for k, v in rules_held.items() if k != "predictions"},
+                "llm": {k: v for k, v in llm_held.items() if k != "predictions"} if llm_held else None,
+                "accuracy_delta": (
+                    round(llm_held["accuracy"] - rules_held["accuracy"], 4) if llm_held else None
+                ),
+                "fixed_by_llm": fixed_examples,
+            },
+        }
+    )
 
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        payload = json.dumps(report, indent=2)
+        output_path.write_text(payload, encoding="utf-8")
+        if output_path.name == "classifier.json":
+            per_model_path = output_path.parent / f"classifier_{classifier_model_slug(target_model)}.json"
+            if per_model_path != output_path:
+                per_model_path.write_text(payload, encoding="utf-8")
+    return report
+
+
+def build_user_labeled_examples(
+    engine: Any | None = None,
+    *,
+    settings: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Build an isolated evaluation list purely from user-corrected DB sessions (never mixed into synthetic splits)."""
+    from sqlmodel import Session as DBSession
+    from sqlmodel import select
+
+    from backend.db import Session, get_engine, get_settings, is_excluded_event
+
+    cfg = settings or get_settings()
+    eng = engine or get_engine(cfg.db_path)
+    excluded_apps = cfg.excluded_app_set()
+    excluded_domains = cfg.excluded_domain_set()
+
+    with DBSession(eng) as db:
+        rows = db.exec(
+            select(Session).where(Session.category_source == "user").order_by(Session.id.asc())
+        ).all()
+
+    examples: list[dict[str, Any]] = []
+    for row in rows:
+        if is_excluded_event(row.process_name, row.title, excluded_apps, excluded_domains):
+            continue
+        examples.append(
+            {
+                "id": f"user-{row.id}",
+                "process_name": row.process_name,
+                "window_title": row.title,
+                "app_label": row.app_label or extract_app_label(row.process_name, row.title),
+                "hour_of_day": int(row.start.hour),
+                "duration_minutes": round(float(row.duration_minutes), 2),
+                "true_category": row.category,
+                "difficulty": "user",
+            }
+        )
+    return examples
+
+
+def evaluate_user_corrections(
+    *,
+    engine: Any | None = None,
+    model: Any | None = None,
+    model_name: str | None = None,
+    allow_cloud_titles: bool | None = None,
+    output_path: Path | None = DEFAULT_EVAL_RESULTS_DIR / "user_classifier.json",
+) -> dict[str, Any]:
+    """Evaluate baseline rules and LLM on user-corrected sessions; refuses cloud models without ALLOW_CLOUD_TITLES."""
+    default_model, default_allow_cloud, default_ollama_url = _get_classifier_defaults()
+    target_model = model_name or default_model
+    cloud_allowed = default_allow_cloud if allow_cloud_titles is None else allow_cloud_titles
+
+    # Always enforce privacy gate before reading locally stored titles for LLM evaluation.
+    check_cloud_titles_allowed(target_model, cloud_allowed)
+
+    examples = build_user_labeled_examples(engine=engine)
+    ambiguous_domains = find_same_domain_ambiguous_domains(examples)
+
+    def rules_predict(ex: dict, app_label: str) -> tuple[str, float, str]:
+        cat, conf = classify_by_rules(
+            ex["process_name"],
+            app_label=app_label,
+            window_title=ex["window_title"],
+        )
+        return cat, conf, "rules"
+
+    rules_stats = evaluate_classifier_split(rules_predict, examples, ambiguous_domains)
+
+    if model is not None:
+        avail, avail_reason = True, "injected model"
+        shared_model = model
+    else:
+        avail, avail_reason = is_model_available(target_model, cloud_allowed, ollama_base_url=default_ollama_url)
+        shared_model = build_classifier_model(target_model, default_ollama_url) if avail else None
+
+    llm_stats = None
+    if avail and examples:
+        eval_cache: dict[tuple[str, str, int], ClassificationResult] = {}
+        pace_seconds = 4.2 if (model is None and is_cloud_model(target_model)) else 0.0
+        last_call = 0.0
+
+        def llm_predict(ex: dict, app_label: str) -> tuple[str, float, str]:
+            nonlocal last_call
+            ctx = SessionContext(
+                process_name=ex["process_name"],
+                window_title=ex["window_title"],
+                app_label=app_label,
+                hour_of_day=ex["hour_of_day"],
+                duration_minutes=ex["duration_minutes"],
+            )
+            key = (ctx.process_name.strip().lower(), normalize_title(ctx.window_title), int(ctx.hour_of_day))
+            if key in eval_cache:
+                cached = eval_cache[key]
+                return cached.category, cached.confidence, cached.reason
+            if pace_seconds > 0 and last_call > 0:
+                wait = pace_seconds - (time.monotonic() - last_call)
+                if wait > 0:
+                    time.sleep(wait)
+            last_call = time.monotonic()
+            res = classify_with_llm(
+                ctx,
+                model=shared_model,
+                model_name=target_model,
+                allow_cloud_titles=cloud_allowed,
+                cache={},
+            )
+            if res.source == "llm":
+                eval_cache[key] = res
+            return res.category, res.confidence, res.reason
+
+        llm_stats = evaluate_classifier_split(llm_predict, examples, ambiguous_domains)
+    elif avail and not examples:
+        llm_stats = evaluate_classifier_split(rules_predict, [], ambiguous_domains)
+
+    report = sanitize_classifier_report(
+        {
+            "mode": "mocked" if model is not None else "live",
+            "model": target_model,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "llm_available": avail,
+            "llm_status": avail_reason,
+            "count": len(examples),
+            "rules": rules_stats,
+            "llm": llm_stats,
+        }
+    )
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(report, indent=2)
+        output_path.write_text(payload, encoding="utf-8")
+        if output_path.name == "classifier.json":
+            per_model_path = output_path.parent / f"classifier_{classifier_model_slug(target_model)}.json"
+            if per_model_path != output_path:
+                per_model_path.write_text(payload, encoding="utf-8")
     return report
 
 
@@ -933,27 +1420,313 @@ def _print_eval_report(report: dict[str, Any]) -> None:
             print("\nHeld-out LLM errors:")
             for err in llm_errs:
                 print(
-                    f"  - {err['id']} | {err['app_label']} | {err['window_title']}: "
-                    f"predicted={err['predicted']} vs expected={err['expected']} ({err['reason']})"
+                    f"  - {err['id']} | {err['app_label']}: "
+                    f"predicted={err['predicted']} vs expected={err['expected']}"
                 )
+
+
+def _grouped_category(category: str) -> str:
+    return "deep_work+debugging" if category in ("deep_work", "debugging") else category
+
+
+def _score_session_predictions(
+    rows_with_truth: list[tuple[str, str]],
+) -> dict[str, Any]:
+    total = len(rows_with_truth)
+    correct = 0
+    grouped_correct = 0
+    per_cat: dict[str, dict[str, Any]] = {
+        cat.value: {"total": 0, "correct": 0, "accuracy": 0.0} for cat in Category
+    }
+    confusions: dict[str, int] = {}
+    for expected, predicted in rows_with_truth:
+        per_cat.setdefault(expected, {"total": 0, "correct": 0, "accuracy": 0.0})
+        per_cat[expected]["total"] += 1
+        if predicted == expected:
+            correct += 1
+            per_cat[expected]["correct"] += 1
+        else:
+            key = f"{expected} -> {predicted}"
+            confusions[key] = confusions.get(key, 0) + 1
+        if _grouped_category(predicted) == _grouped_category(expected):
+            grouped_correct += 1
+    for c_stats in per_cat.values():
+        c_stats["accuracy"] = round(c_stats["correct"] / c_stats["total"], 4) if c_stats["total"] else 0.0
+    sorted_confusions = dict(sorted(confusions.items(), key=lambda kv: kv[1], reverse=True))
+    return {
+        "total": total,
+        "correct": correct,
+        "accuracy": round(correct / total, 4) if total else 0.0,
+        "grouped_label": "deep_work + debugging",
+        "grouped_correct": grouped_correct,
+        "grouped_accuracy": round(grouped_correct / total, 4) if total else 0.0,
+        "per_category": per_cat,
+        "confusions": sorted_confusions,
+    }
+
+
+def evaluate_sessions_against_seed(
+    *,
+    engine: Any | None = None,
+    seed_path: str | Path | None = None,
+    settings: Any | None = None,
+    model_name: str | None = None,
+    output_path: Path | None = DEFAULT_EVAL_RESULTS_DIR / "sessions.json",
+) -> dict[str, Any]:
+    """Compare DB session labels (rules and current DB/LLM labels) against seed ground-truth blocks."""
+    from sqlmodel import Session as DBSession
+    from sqlmodel import select
+
+    from backend.db import Session, get_engine, get_overrides_map, get_settings, is_excluded_event
+
+    cfg = settings or get_settings()
+    eng = engine or get_engine(cfg.db_path)
+    src = Path(seed_path or cfg.seed_path)
+    if not src.exists():
+        raise FileNotFoundError(f"Seed file not found at {src}")
+
+    seed_data = json.loads(src.read_text(encoding="utf-8"))
+    blocks = [
+        (
+            datetime.fromisoformat(b["start"]),
+            datetime.fromisoformat(b["end"]),
+            str(b["process_name"]).strip().lower(),
+            normalize_title(str(b["window_title"])),
+            str(b["category"]),
+        )
+        for b in seed_data.get("blocks", [])
+    ]
+
+    excluded_apps = cfg.excluded_app_set()
+    excluded_domains = cfg.excluded_domain_set()
+    with DBSession(eng) as db:
+        overrides = get_overrides_map(db)
+        all_rows = db.exec(select(Session).order_by(Session.start.asc(), Session.id.asc())).all()
+
+    visible_rows = [
+        r
+        for r in all_rows
+        if not is_excluded_event(r.process_name, r.title, excluded_apps, excluded_domains)
+    ]
+
+    rules_pairs: list[tuple[str, str]] = []
+    llm_pairs: list[tuple[str, str]] = []
+    classified_count = 0
+    unmatched_count = 0
+
+    for row in visible_rows:
+        is_classified = (
+            row.category == "idle"
+            or (row.category_source or "") in ("llm", "user")
+            or (row.classification_reason or "") not in ("", "rules baseline")
+        )
+        if not is_classified:
+            continue
+        classified_count += 1
+        p_low = row.process_name.strip().lower()
+        t_norm = normalize_title(row.title)
+        best_cat: str | None = None
+        best_ov = 0.0
+        for bs, be, bp, bt, bcat in blocks:
+            ov = (min(row.end, be) - max(row.start, bs)).total_seconds()
+            if ov > 0 and bp == p_low and (bt == t_norm or t_norm in bt or bt in t_norm):
+                if ov > best_ov:
+                    best_ov, best_cat = ov, bcat
+        if best_cat is None:
+            for bs, be, bp, _bt, bcat in blocks:
+                ov = (min(row.end, be) - max(row.start, bs)).total_seconds()
+                if ov > best_ov and bp == p_low:
+                    best_ov, best_cat = ov, bcat
+        if best_cat is None:
+            unmatched_count += 1
+            continue
+
+        app_lbl = row.app_label or extract_app_label(row.process_name, row.title)
+        rules_cat, _ = classify_by_rules(
+            row.process_name,
+            is_idle=(row.category == "idle"),
+            overrides=overrides,
+            app_label=app_lbl,
+            window_title=row.title,
+        )
+        rules_pairs.append((best_cat, rules_cat))
+        llm_pairs.append((best_cat, row.category))
+
+    rules_stats = _score_session_predictions(rules_pairs)
+    llm_stats = _score_session_predictions(llm_pairs)
+    target_model = model_name or cfg.classifier_model
+
+    report: dict[str, Any] = sanitize_classifier_report(
+        {
+            "mode": "same_generator_seed",
+            "model": target_model,
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "dataset_note": (
+                "Bigger same-generator evaluation comparing DB session labels against synthetic seed ground-truth blocks "
+                "(not an independent real-world test set)."
+            ),
+            "sample_size": len(llm_pairs),
+            "classified_sessions": classified_count,
+            "unmatched_count": unmatched_count,
+            "rules": rules_stats,
+            "llm": llm_stats,
+            "accuracy_delta": round(llm_stats["accuracy"] - rules_stats["accuracy"], 4) if llm_pairs else None,
+            "grouped_accuracy_delta": (
+                round(llm_stats["grouped_accuracy"] - rules_stats["grouped_accuracy"], 4) if llm_pairs else None
+            ),
+        }
+    )
+
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(report, indent=2)
+        output_path.write_text(payload, encoding="utf-8")
+        if output_path.name == "sessions.json":
+            per_model = output_path.parent / f"sessions_{classifier_model_slug(target_model)}.json"
+            if per_model != output_path:
+                per_model.write_text(payload, encoding="utf-8")
+    return report
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Activity classifier CLI and evaluation.")
     parser.add_argument("--eval", action="store_true", help="Evaluate rules vs LLM on dev/held-out sets")
+    parser.add_argument("--eval-user", action="store_true", help="Evaluate rules vs LLM on user-corrected sessions")
+    parser.add_argument(
+        "--eval-sessions",
+        action="store_true",
+        help="Compare classified DB sessions (rules & current LLM labels) against synthetic seed ground-truth blocks",
+    )
+    parser.add_argument(
+        "--classify-db",
+        action="store_true",
+        help="Classify unlabeled and low-confidence sessions in the database and rebuild Chroma index",
+    )
     parser.add_argument("--model", type=str, default=None, help="Override classifier model (e.g. ollama:qwen3:8b)")
-    parser.add_argument("--allow-cloud-titles", action="store_true", help="Opt in to cloud model for synthetic eval")
-    parser.add_argument("--out", type=Path, default=Path("data/classifier_eval.json"), help="Output JSON report path")
+    parser.add_argument("--db", type=str, default=None, help="SQLite DB path (defaults to ACTIVITY_DB_PATH)")
+    parser.add_argument(
+        "--reclassify",
+        action="store_true",
+        help="Re-classify previously labeled non-user sessions in --classify-db mode",
+    )
+    parser.add_argument(
+        "--all-llm",
+        action="store_true",
+        help="Send unambiguous sessions to the LLM too instead of rules-first routing",
+    )
+    parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Confirm modifying a database other than data/activity.db",
+    )
+    parser.add_argument("--allow-cloud-titles", action="store_true", help="Opt in to cloud model for eval")
+    parser.add_argument("--out", type=Path, default=None, help="Output JSON report path")
     args = parser.parse_args()
 
     if args.eval:
+        out_path = args.out or (DEFAULT_EVAL_RESULTS_DIR / "classifier.json")
         report = run_classifier_eval(
             model_name=args.model,
             allow_cloud_titles=True if args.allow_cloud_titles else None,
-            output_path=args.out,
+            output_path=out_path,
         )
         _print_eval_report(report)
-        print(f"\nSaved eval report to {args.out}")
+        if out_path.name == "classifier.json":
+            per_model_path = out_path.parent / f"classifier_{classifier_model_slug(report['model'])}.json"
+            print(f"\nSaved eval report to {per_model_path} and {out_path}")
+        else:
+            print(f"\nSaved eval report to {out_path}")
+    elif args.classify_db or args.reclassify:
+        from backend.db import confirm_db_write_target, get_engine, get_settings, init_db
+
+        cfg = get_settings()
+        target_db = args.db or cfg.db_path
+        confirm_db_write_target(
+            target_db,
+            yes=args.yes,
+            action="reclassify" if args.reclassify else "classify-db",
+        )
+
+        target_model = args.model or cfg.classifier_model
+        cloud_allowed = True if args.allow_cloud_titles else cfg.allow_cloud_titles
+        avail, avail_reason = is_model_available(target_model, cloud_allowed, ollama_base_url=cfg.ollama_base_url)
+        if not avail:
+            raise SystemExit(f"Classifier model unavailable for --classify-db: {avail_reason}")
+
+        eng = get_engine(target_db)
+        init_db(eng)
+        stats = classify_sessions_in_db(
+            eng,
+            model_name=target_model,
+            allow_cloud_titles=cloud_allowed,
+            refresh_index=True,
+            only_unlabeled_or_low_confidence=not args.reclassify,
+            rules_first=not args.all_llm,
+            show_progress=True,
+            commit_every=1,
+        )
+        print(
+            "\nClassification complete: "
+            f"classified={stats['classified']} (rules={stats['routed_rules']}, llm={stats['routed_llm']}, "
+            f"skipped_model_share={stats['skipped_model_share']:.1%}), "
+            f"changed_category={stats['changed_category']}, "
+            f"remaining_needs_review={stats['remaining_needs_review']}, low_conf_classified={stats['low_confidence']}, "
+            f"skipped_user={stats['skipped_user']}, skipped_classified={stats['skipped_classified']}, "
+            f"cache_hits={stats['cache_hits']}, indexed_sessions={stats.get('indexed_sessions', 0)}, "
+            f"elapsed={stats['elapsed_seconds']}s"
+        )
+    elif args.eval_sessions:
+        from backend.db import get_engine, get_settings
+
+        cfg = get_settings()
+        eng = get_engine(args.db or cfg.db_path)
+        out_path = args.out or (DEFAULT_EVAL_RESULTS_DIR / "sessions.json")
+        report = evaluate_sessions_against_seed(
+            engine=eng,
+            settings=cfg,
+            model_name=args.model,
+            output_path=out_path,
+        )
+        print(
+            f"Seed ground-truth session eval (same-generator synthetic test): "
+            f"sample_size={report['sample_size']} | model={report['model']} | unmatched={report['unmatched_count']}"
+        )
+        r = report["rules"]
+        l = report["llm"]
+        print(
+            f"Rules accuracy: strict={r['accuracy']:.1%} ({r['correct']}/{r['total']}) | "
+            f"grouped(deep_work+debugging)={r['grouped_accuracy']:.1%} ({r['grouped_correct']}/{r['total']})"
+        )
+        print(f"  Rules top confusions: {dict(list(r['confusions'].items())[:5])}")
+        print(
+            f"LLM accuracy:   strict={l['accuracy']:.1%} ({l['correct']}/{l['total']}) | "
+            f"grouped(deep_work+debugging)={l['grouped_accuracy']:.1%} ({l['grouped_correct']}/{l['total']})"
+        )
+        print(f"  LLM top confusions:   {dict(list(l['confusions'].items())[:5])}")
+        if report.get("accuracy_delta") is not None:
+            print(
+                f"Accuracy delta (LLM - Rules): strict={report['accuracy_delta']:+.1%}, "
+                f"grouped={report.get('grouped_accuracy_delta', 0.0):+.1%}"
+            )
+        if out_path.name == "sessions.json":
+            per_model_path = out_path.parent / f"sessions_{classifier_model_slug(report['model'])}.json"
+            print(f"Saved seed session eval report to {per_model_path} and {out_path}")
+        else:
+            print(f"Saved seed session eval report to {out_path}")
+    elif args.eval_user:
+        out_path = args.out or (DEFAULT_EVAL_RESULTS_DIR / "user_classifier.json")
+        report = evaluate_user_corrections(
+            model_name=args.model,
+            allow_cloud_titles=True if args.allow_cloud_titles else None,
+            output_path=out_path,
+        )
+        print(f"User-labeled sessions: {report['count']} | model={report['model']} | mode={report['mode']}")
+        print(f"Rules accuracy: {report['rules']['accuracy']:.1%} ({report['rules']['correct']}/{report['rules']['total']})")
+        if report.get("llm"):
+            l = report["llm"]
+            print(f"LLM accuracy:   {l['accuracy']:.1%} ({l['correct']}/{l['total']})")
+        print(f"Saved user eval report to {out_path}")
     else:
         parser.print_help()
 

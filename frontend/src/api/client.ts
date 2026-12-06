@@ -28,6 +28,15 @@ export type MemoryUpdateRequest = components["schemas"]["MemoryUpdateRequest"];
 export type ReflectionRunResult = components["schemas"]["ReflectionRunResult"];
 export type ReflectionRunsResponse = components["schemas"]["ReflectionRunsResponse"];
 export type PlanDayResponse = components["schemas"]["PlanDayResponse"];
+export type ReviewQueueItem = components["schemas"]["ReviewQueueItem"];
+export type ReviewQueueResponse = components["schemas"]["ReviewQueueResponse"];
+export type ReviewStatsResponse = components["schemas"]["ReviewStatsResponse"];
+export type ReviewCorrectionResponse = components["schemas"]["ReviewCorrectionResponse"];
+export type ReviewUndoResponse = components["schemas"]["ReviewUndoResponse"];
+export type ClassifierEvalEndpointResponse = components["schemas"]["ClassifierEvalEndpointResponse"];
+export type AgentEvalEndpointResponse = components["schemas"]["AgentEvalEndpointResponse"];
+export type AgentEvalQuestionResult = components["schemas"]["AgentEvalQuestionResult"];
+export type ReflectionEvalEndpointResponse = components["schemas"]["ReflectionEvalEndpointResponse"];
 export type ChatSSEEventDoc =
   operations["chat_chat_post"]["responses"]["200"]["content"]["text/event-stream"];
 
@@ -305,5 +314,73 @@ export function useGenerateDayPlan() {
       void queryClient.invalidateQueries({ queryKey: ["proposals"] });
       void queryClient.invalidateQueries({ queryKey: ["plans"] });
     },
+  });
+}
+
+export function useReviewQueue(options?: { mode?: "queue" | "all"; day?: string }) {
+  const mode = options?.mode ?? "queue";
+  const day = options?.day ?? "";
+  return useQuery({
+    queryKey: ["review-queue", mode, day],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      params.set("mode", mode);
+      if (day) params.set("day", day);
+      return fetchJson<ReviewQueueResponse>(`/review/queue?${params.toString()}`);
+    },
+  });
+}
+
+export function useReviewStats() {
+  return useQuery({
+    queryKey: ["review-stats"],
+    queryFn: () => fetchJson<ReviewStatsResponse>("/review/stats"),
+  });
+}
+
+function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  void queryClient.invalidateQueries({ queryKey: ["review-queue"] });
+  void queryClient.invalidateQueries({ queryKey: ["review-stats"] });
+  void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+  void queryClient.invalidateQueries({ queryKey: ["usage"] });
+  void queryClient.invalidateQueries({ queryKey: ["goals-progress"] });
+  void queryClient.invalidateQueries({ queryKey: ["evals-classifier"] });
+}
+
+export function useSubmitReviewCorrection() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sessionId, correctedCategory }: { sessionId: number; correctedCategory: string }) =>
+      postJson<ReviewCorrectionResponse>(`/review/${sessionId}`, { corrected_category: correctedCategory }),
+    onSuccess: () => invalidateReviewQueries(queryClient),
+  });
+}
+
+export function useUndoReviewCorrection() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson<ReviewUndoResponse>("/review/undo"),
+    onSuccess: () => invalidateReviewQueries(queryClient),
+  });
+}
+
+export function useClassifierEval() {
+  return useQuery({
+    queryKey: ["evals-classifier"],
+    queryFn: () => fetchJson<ClassifierEvalEndpointResponse>("/evals/classifier"),
+  });
+}
+
+export function useAgentEval() {
+  return useQuery({
+    queryKey: ["evals-agent"],
+    queryFn: () => fetchJson<AgentEvalEndpointResponse>("/evals/agent"),
+  });
+}
+
+export function useReflectionEval() {
+  return useQuery({
+    queryKey: ["evals-reflection"],
+    queryFn: () => fetchJson<ReflectionEvalEndpointResponse>("/evals/reflection"),
   });
 }

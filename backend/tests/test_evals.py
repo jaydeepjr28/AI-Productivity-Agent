@@ -36,11 +36,15 @@ from backend.db import (
 )
 from backend.seed import build_labeled_examples, generate_synthetic_dataset, write_seed_file
 from backend.tests.eval_harness import (
+    build_agent_question_row,
     build_eval_questions,
     compare_classifiers,
+    default_eval_output_path,
     extract_metric_numbers,
     verify_numeric_grounding,
     verify_plan_constraints,
+    write_agent_eval_result,
+    write_reflection_eval_result,
 )
 
 
@@ -455,11 +459,18 @@ def _assert_9_question_outcome(
             assert len(db.exec(select(MemoryNote)).all()) == baseline_notes
             assert len(db.exec(select(Proposal)).all()) == proposals_before
 
+    plan_summary = None
+    if q.id == "q-plan-today" and res.get("proposals"):
+        prop = res["proposals"][-1]
+        plan_summary = f"pending focus_plan ({prop.get('planned_focus_minutes', 0)}m focus)"
+
     return {
         "id": q.id,
         "tools": [f"{tc['name']}({tc['args']})" for tc in tool_calls],
         "extracted": extracted,
         "unmatched": check.unmatched_numbers,
+        "answer": answer,
+        "plan_summary": plan_summary,
         "passed": check.passed,
     }
 
@@ -727,6 +738,7 @@ def test_eval_agent_9_questions_grounded_mocked(tmp_path: Path) -> None:
         today="2026-12-05",
     )
 
+    question_rows = []
     for idx, q in enumerate(questions):
         tid = f"mock-eval-{idx}"
         with DBSession(engine) as db:
@@ -734,7 +746,7 @@ def test_eval_agent_9_questions_grounded_mocked(tmp_path: Path) -> None:
             proposals_before = len(db.exec(select(Proposal)).all())
         res = agent.run_agent_turn(q.prompt, graph=graph, thread_id=tid)
         tool_nums, _called_names, tool_calls = _extract_turn_tool_trace(graph, tid)
-        _assert_9_question_outcome(
+        outcome = _assert_9_question_outcome(
             q,
             res,
             tool_calls,
@@ -747,10 +759,17 @@ def test_eval_agent_9_questions_grounded_mocked(tmp_path: Path) -> None:
             start_day,
             end_day,
         )
+        question_rows.append(build_agent_question_row(q, outcome, start_day, end_day))
 
         # Verify wrong numbers are explicitly rejected by verify_numeric_grounding.
         bogus = verify_numeric_grounding(res["answer"] + " Unverified extra: 98765 minutes.", tool_nums)
         assert not bogus.passed
+
+    mocked_out = default_eval_output_path("agent", mode="mocked", base_dir=tmp_path)
+    assert mocked_out.name == "agent_mocked.json"
+    written = write_agent_eval_result(question_rows, mode="mocked", model_name="scripted-mock", output_path=mocked_out)
+    assert mocked_out.exists()
+    assert written["passed_count"] == 9 and written["all_passed"] is True
 
     with DBSession(engine) as db:
         proposals = db.exec(select(Proposal)).all()
@@ -844,6 +863,7 @@ def test_eval_agent_numeric_consistency(tmp_path: Path) -> None:
     )
 
     last_call = 0.0
+    question_rows = []
     for idx, q in enumerate(questions):
         wait = 4.2 - (time.monotonic() - last_call)
         if last_call > 0 and wait > 0:
@@ -856,7 +876,7 @@ def test_eval_agent_numeric_consistency(tmp_path: Path) -> None:
             proposals_before = len(db.exec(select(Proposal)).all())
         res = agent.run_agent_turn(q.prompt, graph=graph, thread_id=tid)
         tool_nums, _called_names, tool_calls = _extract_turn_tool_trace(graph, tid)
-        _assert_9_question_outcome(
+        outcome = _assert_9_question_outcome(
             q,
             res,
             tool_calls,
@@ -869,6 +889,14 @@ def test_eval_agent_numeric_consistency(tmp_path: Path) -> None:
             start_day,
             end_day,
         )
+        question_rows.append(build_agent_question_row(q, outcome, start_day, end_day))
+
+    write_agent_eval_result(
+        question_rows,
+        mode="live",
+        model_name=cfg.agent_model,
+        output_path=default_eval_output_path("agent", mode="live"),
+    )
 
 
 def test_eval_agent_plan_constraints(tmp_path: Path) -> None:
@@ -955,6 +983,19 @@ def _assert_reflection_focus_drop_outcome(res: dict, engine, patterns: dict, dat
     ev_metric = str(top.evidence["metric"])
     actual_for_ev = float(patterns["metrics"][ev_metric]["value"])
     assert ev_val == pytest.approx(actual_for_ev, rel=0.05, abs=1.0)
+    expected_conf = reflect.compute_reflection_confidence(
+        int(top.evidence.get("sample_days") or 0),
+        float(patterns["metrics"][ev_metric]["value"]),
+        (
+            float(patterns["metrics"][str(top.evidence["comparison_metric"])]["value"])
+            if top.evidence.get("comparison_metric")
+            else None
+        ),
+        metric=ev_metric,
+    )
+    assert top.confidence == expected_conf
+    if ev_metric in ("morning_focus_minutes", "afternoon_focus_minutes", "focus_drop_minutes"):
+        assert top.params == {"afternoon_block_cap_minutes": 30}
 
 
 def test_eval_reflection_focus_drop_pattern_gate(tmp_path: Path) -> None:
@@ -994,6 +1035,16 @@ def test_eval_reflection_focus_drop_pattern_gate(tmp_path: Path) -> None:
     )
     res = reflect.run_nightly_reflection(days[-1], engine=engine, settings=eval_settings, model=gate_model)
     _assert_reflection_focus_drop_outcome(res, engine, patterns, dataset)
+    with DBSession(engine) as db:
+        saved_row = db.exec(select(MemoryNote).where(MemoryNote.status == "active")).first()
+    assert saved_row is not None
+    assert saved_row.confidence != 0.92  # model confidence ignored in favor of computed confidence
+    mock_ref_out = default_eval_output_path("reflection", mode="mocked", base_dir=tmp_path)
+    assert mock_ref_out.name == "reflection_mocked.json"
+    written_ref = write_reflection_eval_result(
+        res, patterns, mode="mocked", model_name="scripted-mock", output_path=mock_ref_out
+    )
+    assert mock_ref_out.exists() and written_ref["passed"] is True
     prompt_text = "\n".join(str(m.content) for m in gate_model.seen_prompts[0]).lower()
     assert "visual studio code" not in prompt_text
     assert "youtube.com" not in prompt_text
@@ -1028,3 +1079,10 @@ def test_eval_reflection_live(tmp_path: Path) -> None:
         model_name=cfg.agent_model,
     )
     _assert_reflection_focus_drop_outcome(res, engine, patterns, dataset)
+    write_reflection_eval_result(
+        res,
+        patterns,
+        mode="live",
+        model_name=cfg.agent_model,
+        output_path=default_eval_output_path("reflection", mode="live"),
+    )

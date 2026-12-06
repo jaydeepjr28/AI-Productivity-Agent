@@ -322,7 +322,7 @@ export default function Today() {
         <div>
           <h2 className="text-xl font-semibold tracking-tight">{formatDateHeading(activeDay)}</h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Seeded range: {minDay} to {maxDay}
+            {rangeQuery.data?.hasAnyData ? `Tracked range: ${minDay} to ${maxDay}` : "No tracked activity yet"}
           </p>
         </div>
 
@@ -367,9 +367,15 @@ export default function Today() {
       {!hasDayData ? (
         <Card>
           <CardContent className="p-10 text-center space-y-2">
-            <p className="text-sm font-medium">No activity recorded for {activeDay}</p>
+            <p className="text-sm font-medium">
+              {rangeQuery.data?.hasAnyData
+                ? `No activity recorded for ${activeDay}`
+                : "No activity tracked in this database yet"}
+            </p>
             <p className="text-xs text-muted-foreground">
-              Select another day within {minDay} to {maxDay} to inspect sessions and metrics.
+              {rangeQuery.data?.hasAnyData
+                ? `Select another day within ${minDay} to ${maxDay} to inspect sessions and metrics.`
+                : "Start the Windows tracker with `uv run python -m backend.tracker` to record live activity."}
             </p>
           </CardContent>
         </Card>
@@ -547,6 +553,9 @@ export default function Today() {
 
           <div className="space-y-3">
             <h3 className="text-sm font-semibold">Goal Progress</h3>
+            {goals.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No goals configured in this database yet.</p>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {goals.map((goal) => {
                 const primaryColor = getCategoryMeta(goal.categories[0] ?? "deep_work").color;
@@ -598,6 +607,7 @@ export default function Today() {
                 );
               })}
             </div>
+            )}
           </div>
         </>
       )}

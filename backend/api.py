@@ -3,14 +3,17 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+import hmac
 import json
 from pathlib import Path
+import secrets
 import sqlite3
 from typing import Any, Literal
+from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Engine
@@ -25,6 +28,12 @@ from backend.agent import (
     get_thread_history,
     stream_agent_events,
 )
+from backend.classify import (
+    DEFAULT_EVAL_RESULTS_DIR,
+    Category,
+    build_user_labeled_examples,
+    sanitize_classifier_report,
+)
 from backend.db import (
     ApprovedAppLimit,
     ApprovedFocusPlan,
@@ -33,14 +42,21 @@ from backend.db import (
     Proposal,
     Session,
     add_memory_note,
+    apply_label_correction,
     delete_memory_note,
     edit_memory_note,
+    ensure_ingest_token,
     get_engine,
+    get_review_queue_with_meta,
+    get_review_stats,
     get_settings,
     init_db,
     list_memory_events,
     list_memory_notes,
+    record_tab_domain,
     revert_memory_event,
+    sync_live_sessions,
+    undo_last_label_correction,
 )
 from backend.reflect import (
     compute_patterns,
@@ -51,6 +67,7 @@ from backend.reflect import (
     plan_day,
     run_nightly_reflection,
     start_reflection_scheduler,
+    stop_reflection_scheduler,
 )
 
 
@@ -244,6 +261,7 @@ class MemoryNotePublic(BaseModel):
     pinned: bool
     confidence: float
     evidence: dict[str, Any] | None = None
+    params: dict[str, Any] | None = None
     created_at: str
     updated_at: str
     deduplicated: bool | None = None
@@ -260,6 +278,7 @@ class MemoryCreateRequest(BaseModel):
     confidence: float = Field(default=0.9, ge=0.0, le=1.0)
     pinned: bool = False
     evidence: dict[str, Any] | None = None
+    params: dict[str, Any] | None = None
 
 
 class MemoryUpdateRequest(BaseModel):
@@ -268,6 +287,7 @@ class MemoryUpdateRequest(BaseModel):
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     pinned: bool | None = None
     status: Literal["active", "archived"] | None = None
+    params: dict[str, Any] | None = None
 
 
 class MemoryPinRequest(BaseModel):
@@ -329,6 +349,193 @@ class PlanDayResponse(BaseModel):
     patterns_range: str
 
 
+class ReviewQueueItem(BaseModel):
+    session_id: int
+    day: str
+    start: str
+    end: str
+    duration_minutes: float
+    app_label: str
+    topic_label: str
+    prev_app_label: str | None = None
+    next_app_label: str | None = None
+    category: str
+    confidence: float
+    classification_reason: str
+    category_source: str
+    reason: str = "disagreement"
+
+
+class ReviewQueueResponse(BaseModel):
+    total: int
+    mode: str = "queue"
+    reason_counts: dict[str, int] = Field(default_factory=dict)
+    available_days: list[str] = Field(default_factory=list)
+    items: list[ReviewQueueItem]
+
+
+class ReviewCorrectionRequest(BaseModel):
+    corrected_category: Category
+
+
+class ReviewCorrectionResponse(BaseModel):
+    correction_id: int
+    session_id: int
+    original_category: str
+    original_confidence: float
+    corrected_category: str
+    review_reason: str = "manual"
+    category_source: str
+    needs_review: bool
+    created_at: str
+
+
+class ReviewUndoResponse(BaseModel):
+    undone_correction_id: int
+    session_id: int
+    restored_category: str
+    restored_confidence: float
+    restored_needs_review: bool
+    restored_category_source: str
+
+
+class ReviewStatsResponse(BaseModel):
+    corrections_count: int
+    kept_original_count: int
+    changed_category_count: int
+    classifier_agreement_rate: float | None = None
+    audit_sample_count: int = 0
+    audit_kept_count: int = 0
+    audit_changed_count: int = 0
+    audit_agreement_rate: float | None = None
+    flagged_count: int = 0
+    flagged_kept_count: int = 0
+    flagged_changed_count: int = 0
+    flagged_agreement_rate: float | None = None
+    queue_size: int
+    queue_reason_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ClassifierEvalRun(BaseModel):
+    filename: str
+    mode: str | None = None
+    model: str | None = None
+    timestamp: str | None = None
+    llm_available: bool | None = None
+    llm_status: str | None = None
+    split: dict[str, int] | None = None
+    dev: dict[str, Any] | None = None
+    held_out: dict[str, Any] | None = None
+
+
+class ClassifierEvalEndpointResponse(BaseModel):
+    available: bool
+    rerun_command: str = "uv run python -m backend.classify --eval"
+    user_rerun_command: str = "uv run python -m backend.classify --eval-user"
+    sessions_rerun_command: str = "uv run python -m backend.classify --eval-sessions"
+    mode: str | None = None
+    model: str | None = None
+    timestamp: str | None = None
+    llm_available: bool | None = None
+    llm_status: str | None = None
+    split: dict[str, int] | None = None
+    same_domain_ambiguous_domains: list[str] = Field(default_factory=list)
+    dev: dict[str, Any] | None = None
+    held_out: dict[str, Any] | None = None
+    runs: list[ClassifierEvalRun] = Field(default_factory=list)
+    user_eval: dict[str, Any] | None = None
+    user_labeled_count: int = 0
+    sessions_eval: dict[str, Any] | None = None
+
+
+class AgentEvalQuestionResult(BaseModel):
+    id: str
+    kind: str
+    question: str
+    expected_tools: str
+    actual_tools: list[str] = Field(default_factory=list)
+    headline_actual: str
+    headline_ground_truth: str
+    passed: bool
+
+
+class AgentEvalEndpointResponse(BaseModel):
+    available: bool
+    rerun_command: str = '$env:RUN_LIVE_AGENT_EVALS="true"; uv run pytest -v -k test_eval_agent_numeric_consistency'
+    mode: str | None = None
+    model: str | None = None
+    timestamp: str | None = None
+    total_count: int = 0
+    passed_count: int = 0
+    all_passed: bool = False
+    questions: list[AgentEvalQuestionResult] = Field(default_factory=list)
+
+
+class ReflectionEvalEndpointResponse(BaseModel):
+    available: bool
+    rerun_command: str = '$env:RUN_LIVE_AGENT_EVALS="true"; uv run pytest -v -k test_eval_reflection_live'
+    mode: str | None = None
+    model: str | None = None
+    timestamp: str | None = None
+    day: str | None = None
+    status: str | None = None
+    passed: bool = False
+    applied_count: int = 0
+    dropped_count: int = 0
+    morning_focus_minutes: float | None = None
+    afternoon_focus_minutes: float | None = None
+    note: str | None = None
+    confidence: float | None = None
+    params: dict[str, Any] | None = None
+    evidence: dict[str, Any] | None = None
+    summary: str = ""
+
+
+class TabIngestRequest(BaseModel):
+    hostname: str | None = None
+    ts: datetime | None = None
+
+
+class TabIngestResponse(BaseModel):
+    status: str
+    stored: bool
+    domain: str | None = None
+    matched_events: int = 0
+
+
+def _strip_raw_titles(obj: Any) -> Any:
+    if isinstance(obj, list):
+        return [_strip_raw_titles(item) for item in obj]
+    if isinstance(obj, dict):
+        return {
+            k: _strip_raw_titles(v)
+            for k, v in obj.items()
+            if k not in ("window_title", "title")
+        }
+    return obj
+
+
+_ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "test", "testserver"}
+
+
+def _extract_host_name(host_header: str) -> str:
+    raw = (host_header or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end] if end != -1 else raw
+    return raw.split(":", 1)[0]
+
+
+def _is_allowed_local_origin(value: str) -> bool:
+    raw = (value or "").strip()
+    if not raw or raw.lower() == "null":
+        return False
+    parsed = urlparse(raw)
+    return parsed.scheme == "http" and (parsed.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+
+
 def create_app(
     db_path: str | Path | None = None,
     engine: Engine | None = None,
@@ -340,17 +547,43 @@ def create_app(
     checkpoint_db_path: str | Path | None = None,
     checkpointer: Any | None = None,
     enable_scheduler: bool | None = None,
+    eval_results_dir: str | Path | None = None,
     today: str | None = None,
+    ingest_token: str | None = None,
 ) -> FastAPI:
     cfg = get_settings()
     eng = engine or get_engine(db_path)
     is_isolated_test = db_path is not None or engine is not None
+    if ingest_token is not None:
+        resolved_ingest_token = ingest_token
+    elif cfg.ingest_token.strip():
+        resolved_ingest_token = cfg.ingest_token.strip()
+    elif is_isolated_test:
+        if db_path is not None and str(db_path) != ":memory:":
+            resolved_ingest_token = ensure_ingest_token(cfg, token_file=Path(db_path).parent / ".ingest_token")
+        else:
+            resolved_ingest_token = secrets.token_urlsafe(24)
+    else:
+        resolved_ingest_token = ensure_ingest_token(cfg, token_file=Path("data/.ingest_token"))
+    resolved_eval_dir: Path | None = (
+        Path(eval_results_dir)
+        if eval_results_dir is not None
+        else (
+            (Path(db_path).parent / "eval_results")
+            if (is_isolated_test and db_path is not None and str(db_path) != ":memory:")
+            else (None if is_isolated_test else DEFAULT_EVAL_RESULTS_DIR)
+        )
+    )
     cp_path: str | Path | None = (
         checkpoint_db_path
         if checkpoint_db_path is not None
-        else (None if is_isolated_test else cfg.checkpoint_db_path)
+        else (None if is_isolated_test else cfg.effective_checkpoint_db_path())
     )
-    scheduler_enabled = enable_scheduler if enable_scheduler is not None else (not is_isolated_test)
+    scheduler_enabled = (
+        enable_scheduler
+        if enable_scheduler is not None
+        else (False if is_isolated_test else cfg.enable_scheduler)
+    )
 
     active_checkpointer: Any | None = checkpointer
     cp_conn: sqlite3.Connection | None = None
@@ -391,7 +624,7 @@ def create_app(
             yield
         finally:
             if scheduler is not None:
-                scheduler.shutdown(wait=False)
+                stop_reflection_scheduler()
                 scheduler = None
             if cp_conn is not None:
                 cp_conn.close()
@@ -401,12 +634,34 @@ def create_app(
         version="0.5.0",
         lifespan=lifespan,
     )
+
+    @application.middleware("http")
+    async def _enforce_local_origin(request: Request, call_next):
+        if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path != "/ingest/tab":
+            host_name = _extract_host_name(request.headers.get("host", ""))
+            if host_name not in _ALLOWED_LOCAL_HOSTS:
+                return JSONResponse(status_code=403, content={"detail": "Forbidden Host for state-changing request."})
+
+            origin = request.headers.get("origin")
+            if origin is not None:
+                if not _is_allowed_local_origin(origin):
+                    return JSONResponse(status_code=403, content={"detail": "Forbidden Origin for state-changing request."})
+            else:
+                # Deliberate missing-Origin policy: local CLI/test clients omit Origin, so allow them only
+                # when Host is local and neither Sec-Fetch-Site nor Referer indicates a cross-site origin.
+                sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+                referer = request.headers.get("referer")
+                if sec_fetch == "cross-site" or (referer is not None and not _is_allowed_local_origin(referer)):
+                    return JSONResponse(status_code=403, content={"detail": "Cross-site state-changing request rejected."})
+        return await call_next(request)
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=[
             "http://localhost:5173",
             "http://127.0.0.1:5173",
         ],
+        allow_origin_regex=r"^chrome-extension://.*|^http://(localhost|127\.0\.0\.1)(:\d+)?$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -770,6 +1025,7 @@ def create_app(
                 confidence=req.confidence,
                 pinned=req.pinned,
                 evidence=req.evidence,
+                params=req.params,
                 actor="user",
                 reason="created via UI",
                 engine=eng,
@@ -788,6 +1044,7 @@ def create_app(
                 confidence=req.confidence,
                 pinned=req.pinned,
                 status=req.status,
+                params=req.params,
                 actor="user",
                 reason="edited via UI",
                 action="archive" if req.status == "archived" and req.note is None else "edit",
@@ -876,6 +1133,195 @@ def create_app(
     def get_reflection_runs(limit: int = Query(default=25, ge=1, le=100)) -> ReflectionRunsResponse:
         runs = list_reflection_runs(limit=limit, engine=eng)
         return ReflectionRunsResponse.model_validate({"runs": runs})
+
+    @application.post("/ingest/tab", response_model=TabIngestResponse)
+    def ingest_tab(
+        req: TabIngestRequest,
+        x_ingest_token: str | None = Header(default=None, alias="X-Ingest-Token"),
+    ) -> TabIngestResponse:
+        if not x_ingest_token or not hmac.compare_digest(x_ingest_token.strip(), resolved_ingest_token):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Ingest-Token header.")
+        try:
+            res = record_tab_domain(eng, req.hostname, ts=req.ts, settings=cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if res["matched_events"] > 0:
+            sync_live_sessions(eng, settings=cfg)
+        return TabIngestResponse.model_validate(res)
+
+    @application.get("/review/queue", response_model=ReviewQueueResponse)
+    def review_queue(
+        mode: Literal["queue", "all"] = Query(default="queue"),
+        day: str | None = Query(default=None),
+    ) -> ReviewQueueResponse:
+        items, reason_counts, available_days = get_review_queue_with_meta(
+            engine=eng,
+            settings=cfg,
+            include_all=(mode == "all"),
+            day=day,
+        )
+        return ReviewQueueResponse(
+            total=len(items),
+            mode=mode,
+            reason_counts=reason_counts,
+            available_days=available_days,
+            items=[ReviewQueueItem.model_validate(item) for item in items],
+        )
+
+    @application.get("/review/stats", response_model=ReviewStatsResponse)
+    def review_stats() -> ReviewStatsResponse:
+        stats = get_review_stats(engine=eng, settings=cfg)
+        return ReviewStatsResponse.model_validate(stats)
+
+    @application.post("/review/undo", response_model=ReviewUndoResponse)
+    def review_undo() -> ReviewUndoResponse:
+        try:
+            res = undo_last_label_correction(engine=eng)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return ReviewUndoResponse.model_validate(res)
+
+    @application.post("/review/{session_id}", response_model=ReviewCorrectionResponse)
+    def submit_review_correction(session_id: int, req: ReviewCorrectionRequest) -> ReviewCorrectionResponse:
+        try:
+            res = apply_label_correction(session_id, req.corrected_category.value, engine=eng)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return ReviewCorrectionResponse.model_validate(res)
+
+    def _read_eval_json(filename: str) -> dict[str, Any] | None:
+        if resolved_eval_dir is None:
+            return None
+        path = resolved_eval_dir / filename
+        if not path.exists():
+            return None
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    def _load_classifier_runs(primary_raw: dict[str, Any] | None) -> list[ClassifierEvalRun]:
+        if resolved_eval_dir is None or not resolved_eval_dir.exists():
+            return []
+        collected: list[tuple[str, dict[str, Any]]] = []
+        seen_keys: set[tuple[str | None, str | None]] = set()
+        for path in sorted(resolved_eval_dir.glob("classifier_*.json")):
+            if path.name == "classifier_mocked.json":
+                continue
+            parsed = _read_eval_json(path.name)
+            if not parsed or ("held_out" not in parsed and "dev" not in parsed):
+                continue
+            cleaned_run = _strip_raw_titles(sanitize_classifier_report(parsed))
+            collected.append((path.name, cleaned_run))
+            seen_keys.add((cleaned_run.get("model"), cleaned_run.get("timestamp")))
+        if primary_raw is not None:
+            cleaned_primary = _strip_raw_titles(sanitize_classifier_report(primary_raw))
+            key = (cleaned_primary.get("model"), cleaned_primary.get("timestamp"))
+            if key not in seen_keys:
+                collected.append(("classifier.json", cleaned_primary))
+        collected.sort(key=lambda item: str(item[1].get("timestamp") or ""), reverse=True)
+        return [
+            ClassifierEvalRun(
+                filename=fname,
+                mode=data.get("mode"),
+                model=data.get("model"),
+                timestamp=data.get("timestamp"),
+                llm_available=data.get("llm_available"),
+                llm_status=data.get("llm_status"),
+                split=data.get("split"),
+                dev=data.get("dev"),
+                held_out=data.get("held_out"),
+            )
+            for fname, data in collected
+        ]
+
+    @application.get("/evals/classifier", response_model=ClassifierEvalEndpointResponse)
+    def get_classifier_eval() -> ClassifierEvalEndpointResponse:
+        init_db(eng)
+        user_count = len(build_user_labeled_examples(engine=eng, settings=cfg))
+        raw = _read_eval_json("classifier.json")
+        raw_user = _read_eval_json("user_classifier.json")
+        sanitized_user = _strip_raw_titles(sanitize_classifier_report(raw_user)) if raw_user else None
+        raw_sessions = _read_eval_json("sessions.json")
+        if raw_sessions is None and resolved_eval_dir is not None and resolved_eval_dir.exists():
+            sess_files = sorted(resolved_eval_dir.glob("sessions_*.json"), reverse=True)
+            if sess_files:
+                raw_sessions = _read_eval_json(sess_files[0].name)
+        sanitized_sessions = _strip_raw_titles(sanitize_classifier_report(raw_sessions)) if raw_sessions else None
+        runs = _load_classifier_runs(raw)
+        if raw is None and not runs:
+            return ClassifierEvalEndpointResponse(
+                available=False,
+                user_eval=sanitized_user,
+                user_labeled_count=user_count,
+                sessions_eval=sanitized_sessions,
+            )
+        clean = (
+            _strip_raw_titles(sanitize_classifier_report(raw))
+            if raw is not None
+            else runs[0].model_dump()
+        )
+        return ClassifierEvalEndpointResponse(
+            available=True,
+            mode=clean.get("mode"),
+            model=clean.get("model"),
+            timestamp=clean.get("timestamp"),
+            llm_available=clean.get("llm_available"),
+            llm_status=clean.get("llm_status"),
+            split=clean.get("split"),
+            same_domain_ambiguous_domains=clean.get("same_domain_ambiguous_domains") or [],
+            dev=clean.get("dev"),
+            held_out=clean.get("held_out"),
+            runs=runs,
+            user_eval=sanitized_user,
+            user_labeled_count=user_count,
+            sessions_eval=sanitized_sessions,
+        )
+
+    @application.get("/evals/agent", response_model=AgentEvalEndpointResponse)
+    def get_agent_eval() -> AgentEvalEndpointResponse:
+        raw = _read_eval_json("agent.json")
+        if raw is None:
+            return AgentEvalEndpointResponse(available=False)
+        clean = _strip_raw_titles(raw)
+        return AgentEvalEndpointResponse(
+            available=True,
+            mode=clean.get("mode"),
+            model=clean.get("model"),
+            timestamp=clean.get("timestamp"),
+            total_count=int(clean.get("total_count", len(clean.get("questions") or []))),
+            passed_count=int(clean.get("passed_count", 0)),
+            all_passed=bool(clean.get("all_passed", False)),
+            questions=[AgentEvalQuestionResult.model_validate(q) for q in (clean.get("questions") or [])],
+        )
+
+    @application.get("/evals/reflection", response_model=ReflectionEvalEndpointResponse)
+    def get_reflection_eval() -> ReflectionEvalEndpointResponse:
+        raw = _read_eval_json("reflection.json")
+        if raw is None:
+            return ReflectionEvalEndpointResponse(available=False)
+        clean = _strip_raw_titles(raw)
+        return ReflectionEvalEndpointResponse(
+            available=True,
+            mode=clean.get("mode"),
+            model=clean.get("model"),
+            timestamp=clean.get("timestamp"),
+            day=clean.get("day"),
+            status=clean.get("status"),
+            passed=bool(clean.get("passed", False)),
+            applied_count=int(clean.get("applied_count", 0)),
+            dropped_count=int(clean.get("dropped_count", 0)),
+            morning_focus_minutes=clean.get("morning_focus_minutes"),
+            afternoon_focus_minutes=clean.get("afternoon_focus_minutes"),
+            note=clean.get("note"),
+            confidence=clean.get("confidence"),
+            params=clean.get("params"),
+            evidence=clean.get("evidence"),
+            summary=str(clean.get("summary") or ""),
+        )
 
     return application
 

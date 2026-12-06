@@ -305,7 +305,7 @@ def refresh_session_index(
     cfg = settings or get_settings()
     eng = engine or get_engine(cfg.db_path)
     init_db(eng)
-    client = chroma_client or get_chroma_client(chroma_path or cfg.chroma_path)
+    client = chroma_client or get_chroma_client(chroma_path or cfg.effective_chroma_path())
     ef, collapse_for_cloud_embed = _resolve_embedding_function(cfg, allow_cloud_titles=allow_cloud_titles)
     try:
         client.delete_collection(name="session_summaries")
@@ -651,7 +651,7 @@ def search_history(
     """Semantic search over privacy-safe session summaries in Chroma."""
     cfg = settings or get_settings()
     eng = engine or get_engine(cfg.db_path)
-    client = chroma_client or get_chroma_client(chroma_path or cfg.chroma_path)
+    client = chroma_client or get_chroma_client(chroma_path or cfg.effective_chroma_path())
     ef, _ = _resolve_embedding_function(cfg, allow_cloud_titles=allow_cloud_titles)
     collection = client.get_or_create_collection(name="session_summaries", embedding_function=ef)
 
@@ -794,6 +794,12 @@ def propose_action(
             by_cat[blk.category] = round(by_cat[blk.category] + dur, 2)
             block_durations.append(dur)
             clean_blocks.append(blk.model_dump())
+        sorted_blocks = sorted(validated_plan.blocks, key=lambda b: b.start)
+        break_durations = [
+            round((datetime.fromisoformat(sorted_blocks[i + 1].start) - datetime.fromisoformat(sorted_blocks[i].end)).total_seconds() / 60.0, 2)
+            for i in range(len(sorted_blocks) - 1)
+            if datetime.fromisoformat(sorted_blocks[i + 1].start) > datetime.fromisoformat(sorted_blocks[i].end)
+        ]
         clean_payload = {
             "day": validated_plan.day or date.today().isoformat(),
             "note": validated_plan.note,
@@ -803,6 +809,7 @@ def propose_action(
             "unit": "minutes",
             "block_count": len(clean_blocks),
             "block_durations_minutes": block_durations,
+            "break_durations_minutes": break_durations,
             "planned_minutes_by_category": dict(by_cat),
             "planned_focus_minutes": round(by_cat.get("deep_work", 0.0) + by_cat.get("debugging", 0.0), 2),
             "total_planned_minutes": round(sum(by_cat.values()), 2),
@@ -982,6 +989,9 @@ def build_agent_model(
     kwargs: dict[str, Any] = {}
     if not is_cloud_model(target):
         kwargs["temperature"] = 0
+        if target.strip().lower().startswith("ollama:"):
+            kwargs["keep_alive"] = "10m"
+            kwargs["client_kwargs"] = {"timeout": 60.0}
         kwargs["base_url"] = cfg.ollama_base_url
     else:
         kwargs["max_retries"] = 2

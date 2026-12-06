@@ -1,12 +1,16 @@
 import { useState } from "react";
 import Chat from "./pages/Chat";
+import Evals from "./pages/Evals";
 import PlanMemory from "./pages/PlanMemory";
+import Review from "./pages/Review";
 import Today from "./pages/Today";
 
 const TABS = [
   { id: "today", label: "Today" },
   { id: "chat", label: "Chat" },
   { id: "plan-memory", label: "Plan & Memory" },
+  { id: "review", label: "Review" },
+  { id: "evals", label: "Evals" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -40,7 +44,17 @@ export default function App() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto p-6">
-        {tab === "today" ? <Today /> : tab === "chat" ? <Chat /> : <PlanMemory />}
+        {tab === "today" ? (
+          <Today />
+        ) : tab === "chat" ? (
+          <Chat />
+        ) : tab === "plan-memory" ? (
+          <PlanMemory />
+        ) : tab === "review" ? (
+          <Review />
+        ) : (
+          <Evals />
+        )}
       </main>
     </div>
   );

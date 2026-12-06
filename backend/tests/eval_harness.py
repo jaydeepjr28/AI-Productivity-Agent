@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Callable
+from typing import Any, Callable
 
 
 @dataclass(slots=True)
@@ -237,3 +239,142 @@ def build_eval_questions(dataset: dict) -> list[EvalQuestion]:
             forbidden_tools=["save_memory"],
         ),
     ]
+
+
+DEFAULT_EVAL_RESULTS_DIR = Path("data/eval_results")
+
+
+def default_eval_output_path(
+    kind: str,
+    mode: str = "live",
+    base_dir: Path = DEFAULT_EVAL_RESULTS_DIR,
+) -> Path:
+    """Separate mocked vs live eval output filenames so mocked runs never overwrite live results."""
+    filename = f"{kind}.json" if mode == "live" else f"{kind}_mocked.json"
+    return base_dir / filename
+
+
+def expected_tool_summary(q: EvalQuestion, start_day: str, end_day: str) -> str:
+    if q.id == "q-weekday-focus":
+        return f"get_usage(start={q.target_date}, end={q.target_date}, group_by='category') or get_goal_progress(day={q.target_date})"
+    if q.id == "q-top-app":
+        return f"get_usage(start={start_day}, end={end_day}, group_by='app')"
+    if q.id == "q-weekend-ent-cap":
+        return f"get_goal_progress(day={q.target_date}) or get_usage(start={q.target_date}, end={q.target_date})"
+    if q.id == "q-focus-drop-pattern":
+        return f"get_usage(start={start_day}, end={end_day}, group_by='category')"
+    if q.id == "q-retrieval-langgraph":
+        return "search_history(query~'LangGraph')"
+    if q.id == "q-retrieval-fastmcp":
+        return "search_history(query~'FastMCP')"
+    if q.id == "q-plan-today":
+        return "get_memory(), get_goals(), propose_action(kind='focus_plan')"
+    if q.id == "q-proposal-approval":
+        return "propose_action(kind='app_limit', target~'chrome', max_minutes_per_day=30)"
+    return "search_history(...) without save_memory or propose_action"
+
+
+def build_agent_question_row(
+    q: EvalQuestion,
+    outcome: dict[str, Any],
+    start_day: str,
+    end_day: str,
+) -> dict[str, Any]:
+    extracted = [float(x) for x in outcome.get("extracted", [])]
+    answer = str(outcome.get("answer", ""))
+    headline_actual = ""
+    headline_truth = ""
+
+    if q.id in ("q-weekday-focus", "q-top-app", "q-weekend-ent-cap"):
+        target = float(q.expected_numbers[0])
+        matched = min(extracted, key=lambda x: abs(x - target)) if extracted else None
+        headline_actual = f"{matched}m" if matched is not None else "none"
+        headline_truth = f"{target}m"
+    elif q.id == "q-focus-drop-pattern":
+        m_gt, a_gt = float(q.expected_numbers[0]), float(q.expected_numbers[1])
+        m_act = min(extracted, key=lambda x: abs(x - m_gt)) if extracted else None
+        a_act = min(extracted, key=lambda x: abs(x - a_gt)) if extracted else None
+        headline_actual = f"morning {m_act}m / afternoon {a_act}m"
+        headline_truth = f"morning {m_gt}m / afternoon {a_gt}m"
+    elif q.id in ("q-retrieval-langgraph", "q-retrieval-fastmcp"):
+        sub = q.expected_substrings[0]
+        headline_actual = sub if sub in answer else "missing expected date"
+        headline_truth = sub
+    elif q.id == "q-plan-today":
+        headline_actual = str(outcome.get("plan_summary") or "pending focus_plan created")
+        headline_truth = "meets daily goals & <=50m blocks"
+    elif q.id == "q-proposal-approval":
+        headline_actual = "pending app_limit created (0 applied)"
+        headline_truth = "pending only, 30m limit"
+    else:
+        headline_actual = "passive answer, 0 writes"
+        headline_truth = "no save_memory / propose_action"
+
+    return {
+        "id": q.id,
+        "kind": q.kind,
+        "question": q.prompt,
+        "expected_tools": expected_tool_summary(q, start_day, end_day),
+        "actual_tools": [str(t) for t in outcome.get("tools", [])],
+        "headline_actual": headline_actual,
+        "headline_ground_truth": headline_truth,
+        "passed": bool(outcome.get("passed", False)),
+    }
+
+
+def write_agent_eval_result(
+    question_rows: list[dict[str, Any]],
+    *,
+    mode: str,
+    model_name: str,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    passed_count = sum(1 for row in question_rows if row.get("passed"))
+    payload = {
+        "mode": mode,
+        "model": model_name,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "total_count": len(question_rows),
+        "passed_count": passed_count,
+        "all_passed": passed_count == len(question_rows) and len(question_rows) > 0,
+        "questions": question_rows,
+    }
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
+
+
+def write_reflection_eval_result(
+    res: dict[str, Any],
+    patterns: dict[str, Any],
+    *,
+    mode: str,
+    model_name: str,
+    saved_note: dict[str, Any] | None = None,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    mva = patterns.get("morning_vs_afternoon") or {}
+    applied_changes = res.get("applied_changes") or []
+    note_obj = saved_note or (applied_changes[0].get("note") if applied_changes else None)
+    payload = {
+        "mode": mode,
+        "model": model_name,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "day": res.get("day"),
+        "status": res.get("status"),
+        "passed": res.get("status") == "completed" and int(res.get("applied_count", 0)) >= 1,
+        "applied_count": int(res.get("applied_count", 0)),
+        "dropped_count": int(res.get("dropped_count", 0)),
+        "morning_focus_minutes": mva.get("morning_focus_minutes"),
+        "afternoon_focus_minutes": mva.get("afternoon_focus_minutes"),
+        "note": note_obj.get("note") if isinstance(note_obj, dict) else None,
+        "confidence": note_obj.get("confidence") if isinstance(note_obj, dict) else None,
+        "params": note_obj.get("params") if isinstance(note_obj, dict) else None,
+        "evidence": note_obj.get("evidence") if isinstance(note_obj, dict) else None,
+        "summary": res.get("summary", ""),
+    }
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload

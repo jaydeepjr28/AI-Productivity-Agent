@@ -363,10 +363,198 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingest/tab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ingest Tab */
+        post: operations["ingest_tab_ingest_tab_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/review/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Review Queue */
+        get: operations["review_queue_review_queue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/review/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Review Stats */
+        get: operations["review_stats_review_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/review/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review Undo */
+        post: operations["review_undo_review_undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/review/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit Review Correction */
+        post: operations["submit_review_correction_review__session_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/evals/classifier": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Classifier Eval */
+        get: operations["get_classifier_eval_evals_classifier_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/evals/agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Agent Eval */
+        get: operations["get_agent_eval_evals_agent_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/evals/reflection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Reflection Eval */
+        get: operations["get_reflection_eval_evals_reflection_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AgentEvalEndpointResponse */
+        AgentEvalEndpointResponse: {
+            /** Available */
+            available: boolean;
+            /**
+             * Rerun Command
+             * @default $env:RUN_LIVE_AGENT_EVALS="true"; uv run pytest -v -k test_eval_agent_numeric_consistency
+             */
+            rerun_command: string;
+            /** Mode */
+            mode?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /**
+             * Passed Count
+             * @default 0
+             */
+            passed_count: number;
+            /**
+             * All Passed
+             * @default false
+             */
+            all_passed: boolean;
+            /** Questions */
+            questions?: components["schemas"]["AgentEvalQuestionResult"][];
+        };
+        /** AgentEvalQuestionResult */
+        AgentEvalQuestionResult: {
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Question */
+            question: string;
+            /** Expected Tools */
+            expected_tools: string;
+            /** Actual Tools */
+            actual_tools?: string[];
+            /** Headline Actual */
+            headline_actual: string;
+            /** Headline Ground Truth */
+            headline_ground_truth: string;
+            /** Passed */
+            passed: boolean;
+        };
         /** ApprovedPlanPublic */
         ApprovedPlanPublic: {
             /** Id */
@@ -409,6 +597,11 @@ export interface components {
             /** Instead */
             instead?: components["schemas"]["CategoryMinutesPublic"][];
         };
+        /**
+         * Category
+         * @enum {string}
+         */
+        Category: "deep_work" | "debugging" | "studying" | "tutorial" | "communication" | "entertainment" | "admin" | "idle";
         /** CategoryMinutesPublic */
         CategoryMinutesPublic: {
             /** Category */
@@ -422,6 +615,92 @@ export interface components {
             message: string;
             /** Thread Id */
             thread_id?: string | null;
+        };
+        /** ClassifierEvalEndpointResponse */
+        ClassifierEvalEndpointResponse: {
+            /** Available */
+            available: boolean;
+            /**
+             * Rerun Command
+             * @default uv run python -m backend.classify --eval
+             */
+            rerun_command: string;
+            /**
+             * User Rerun Command
+             * @default uv run python -m backend.classify --eval-user
+             */
+            user_rerun_command: string;
+            /**
+             * Sessions Rerun Command
+             * @default uv run python -m backend.classify --eval-sessions
+             */
+            sessions_rerun_command: string;
+            /** Mode */
+            mode?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /** Llm Available */
+            llm_available?: boolean | null;
+            /** Llm Status */
+            llm_status?: string | null;
+            /** Split */
+            split?: {
+                [key: string]: number;
+            } | null;
+            /** Same Domain Ambiguous Domains */
+            same_domain_ambiguous_domains?: string[];
+            /** Dev */
+            dev?: {
+                [key: string]: unknown;
+            } | null;
+            /** Held Out */
+            held_out?: {
+                [key: string]: unknown;
+            } | null;
+            /** Runs */
+            runs?: components["schemas"]["ClassifierEvalRun"][];
+            /** User Eval */
+            user_eval?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * User Labeled Count
+             * @default 0
+             */
+            user_labeled_count: number;
+            /** Sessions Eval */
+            sessions_eval?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** ClassifierEvalRun */
+        ClassifierEvalRun: {
+            /** Filename */
+            filename: string;
+            /** Mode */
+            mode?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /** Llm Available */
+            llm_available?: boolean | null;
+            /** Llm Status */
+            llm_status?: string | null;
+            /** Split */
+            split?: {
+                [key: string]: number;
+            } | null;
+            /** Dev */
+            dev?: {
+                [key: string]: unknown;
+            } | null;
+            /** Held Out */
+            held_out?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** GoalProgress */
         GoalProgress: {
@@ -505,6 +784,10 @@ export interface components {
             evidence?: {
                 [key: string]: unknown;
             } | null;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** MemoryEventPublic */
         MemoryEventPublic: {
@@ -559,6 +842,10 @@ export interface components {
             evidence?: {
                 [key: string]: unknown;
             } | null;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            } | null;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -592,6 +879,10 @@ export interface components {
             pinned?: boolean | null;
             /** Status */
             status?: ("active" | "archived") | null;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** PatternsResponse */
         PatternsResponse: {
@@ -719,6 +1010,62 @@ export interface components {
             /** Proposals */
             proposals: components["schemas"]["ProposalPublic"][];
         };
+        /** ReflectionEvalEndpointResponse */
+        ReflectionEvalEndpointResponse: {
+            /** Available */
+            available: boolean;
+            /**
+             * Rerun Command
+             * @default $env:RUN_LIVE_AGENT_EVALS="true"; uv run pytest -v -k test_eval_reflection_live
+             */
+            rerun_command: string;
+            /** Mode */
+            mode?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+            /** Day */
+            day?: string | null;
+            /** Status */
+            status?: string | null;
+            /**
+             * Passed
+             * @default false
+             */
+            passed: boolean;
+            /**
+             * Applied Count
+             * @default 0
+             */
+            applied_count: number;
+            /**
+             * Dropped Count
+             * @default 0
+             */
+            dropped_count: number;
+            /** Morning Focus Minutes */
+            morning_focus_minutes?: number | null;
+            /** Afternoon Focus Minutes */
+            afternoon_focus_minutes?: number | null;
+            /** Note */
+            note?: string | null;
+            /** Confidence */
+            confidence?: number | null;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            } | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+        };
         /** ReflectionRunResult */
         ReflectionRunResult: {
             /** Run Id */
@@ -783,6 +1130,152 @@ export interface components {
             /** Runs */
             runs: components["schemas"]["ReflectionRunSummaryPublic"][];
         };
+        /** ReviewCorrectionRequest */
+        ReviewCorrectionRequest: {
+            corrected_category: components["schemas"]["Category"];
+        };
+        /** ReviewCorrectionResponse */
+        ReviewCorrectionResponse: {
+            /** Correction Id */
+            correction_id: number;
+            /** Session Id */
+            session_id: number;
+            /** Original Category */
+            original_category: string;
+            /** Original Confidence */
+            original_confidence: number;
+            /** Corrected Category */
+            corrected_category: string;
+            /**
+             * Review Reason
+             * @default manual
+             */
+            review_reason: string;
+            /** Category Source */
+            category_source: string;
+            /** Needs Review */
+            needs_review: boolean;
+            /** Created At */
+            created_at: string;
+        };
+        /** ReviewQueueItem */
+        ReviewQueueItem: {
+            /** Session Id */
+            session_id: number;
+            /** Day */
+            day: string;
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Duration Minutes */
+            duration_minutes: number;
+            /** App Label */
+            app_label: string;
+            /** Topic Label */
+            topic_label: string;
+            /** Prev App Label */
+            prev_app_label?: string | null;
+            /** Next App Label */
+            next_app_label?: string | null;
+            /** Category */
+            category: string;
+            /** Confidence */
+            confidence: number;
+            /** Classification Reason */
+            classification_reason: string;
+            /** Category Source */
+            category_source: string;
+            /**
+             * Reason
+             * @default disagreement
+             */
+            reason: string;
+        };
+        /** ReviewQueueResponse */
+        ReviewQueueResponse: {
+            /** Total */
+            total: number;
+            /**
+             * Mode
+             * @default queue
+             */
+            mode: string;
+            /** Reason Counts */
+            reason_counts?: {
+                [key: string]: number;
+            };
+            /** Available Days */
+            available_days?: string[];
+            /** Items */
+            items: components["schemas"]["ReviewQueueItem"][];
+        };
+        /** ReviewStatsResponse */
+        ReviewStatsResponse: {
+            /** Corrections Count */
+            corrections_count: number;
+            /** Kept Original Count */
+            kept_original_count: number;
+            /** Changed Category Count */
+            changed_category_count: number;
+            /** Classifier Agreement Rate */
+            classifier_agreement_rate?: number | null;
+            /**
+             * Audit Sample Count
+             * @default 0
+             */
+            audit_sample_count: number;
+            /**
+             * Audit Kept Count
+             * @default 0
+             */
+            audit_kept_count: number;
+            /**
+             * Audit Changed Count
+             * @default 0
+             */
+            audit_changed_count: number;
+            /** Audit Agreement Rate */
+            audit_agreement_rate?: number | null;
+            /**
+             * Flagged Count
+             * @default 0
+             */
+            flagged_count: number;
+            /**
+             * Flagged Kept Count
+             * @default 0
+             */
+            flagged_kept_count: number;
+            /**
+             * Flagged Changed Count
+             * @default 0
+             */
+            flagged_changed_count: number;
+            /** Flagged Agreement Rate */
+            flagged_agreement_rate?: number | null;
+            /** Queue Size */
+            queue_size: number;
+            /** Queue Reason Counts */
+            queue_reason_counts?: {
+                [key: string]: number;
+            };
+        };
+        /** ReviewUndoResponse */
+        ReviewUndoResponse: {
+            /** Undone Correction Id */
+            undone_correction_id: number;
+            /** Session Id */
+            session_id: number;
+            /** Restored Category */
+            restored_category: string;
+            /** Restored Confidence */
+            restored_confidence: number;
+            /** Restored Needs Review */
+            restored_needs_review: boolean;
+            /** Restored Category Source */
+            restored_category_source: string;
+        };
         /**
          * SessionPublic
          * @description Public timeline item; raw window titles stay local and are never exposed.
@@ -829,6 +1322,27 @@ export interface components {
             total_idle_minutes: number;
             /** Sessions */
             sessions: components["schemas"]["SessionPublic"][];
+        };
+        /** TabIngestRequest */
+        TabIngestRequest: {
+            /** Hostname */
+            hostname?: string | null;
+            /** Ts */
+            ts?: string | null;
+        };
+        /** TabIngestResponse */
+        TabIngestResponse: {
+            /** Status */
+            status: string;
+            /** Stored */
+            stored: boolean;
+            /** Domain */
+            domain?: string | null;
+            /**
+             * Matched Events
+             * @default 0
+             */
+            matched_events: number;
         };
         /** ThreadMessagePublic */
         ThreadMessagePublic: {
@@ -1659,6 +2173,208 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ingest_tab_ingest_tab_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Ingest-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TabIngestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TabIngestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_queue_review_queue_get: {
+        parameters: {
+            query?: {
+                mode?: "queue" | "all";
+                day?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewQueueResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_stats_review_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewStatsResponse"];
+                };
+            };
+        };
+    };
+    review_undo_review_undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewUndoResponse"];
+                };
+            };
+        };
+    };
+    submit_review_correction_review__session_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewCorrectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewCorrectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_classifier_eval_evals_classifier_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassifierEvalEndpointResponse"];
+                };
+            };
+        };
+    };
+    get_agent_eval_evals_agent_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvalEndpointResponse"];
+                };
+            };
+        };
+    };
+    get_reflection_eval_evals_reflection_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReflectionEvalEndpointResponse"];
                 };
             };
         };
